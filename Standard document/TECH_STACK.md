@@ -1,6 +1,14 @@
-﻿# TECH_STACK.md
+# TECH_STACK.md
 
 ## 1. Document purpose
+
+### Pharmacist Android local qualification addition (2026-10-28)
+
+The pharmacist client retains its Vue/Vite Web build and adds an independent Capacitor APK: `@capacitor/core`, CLI and Android `7.4.3`, `@capacitor/app` `7.1.2`, OkHttp `4.12.0`, Gradle `8.11.1`, Android Gradle Plugin `8.7.2`, compile/target SDK `35`, JDK `21.0.12+8`. App ID: `com.yaoanshi.pharmacist`. Current acceptance device: Redmi K20 Pro / Android 11 / MIUI 12.5.6; other Android versions are unqualified.
+
+Bundled Web assets use the fixed `http://127.0.0.1` WebView origin. Native authenticated API/WebSocket traffic goes to `http://127.0.0.1:3003` through ADB reverse and the existing professional proxy; attachment downloads use the demo's forwarded storage port. Cleartext is permitted only for `127.0.0.1`; session backup and Capacitor request logging are disabled. A native foreground service and Android notification channels provide background reception; no external push SDK is added.
+
+From `frontend/pharmacist`: `npm run android:build` builds Web assets, syncs Capacitor, runs native policy tests and assembles the debug APK; `npm run android:demo` installs/opens it and restores USB reverse forwarding after reconnect. Start the isolated backend/Web stack with `powershell -NoProfile -ExecutionPolicy Bypass -File ops/local-ocr/start.ps1 -Validation` from the repository root. `npm run android:verify-notifications` requires `ADB_PATH`, test pharmacist/doctor credentials in environment variables, and an unlocked phone logged into the APK; it records a ten-minute lock-screen check without persisting credentials. CI adds pharmacist native tests/debug APK and includes the job in the required quality gate; remote CI is qualified only after an actual run.
 
 This file is the authoritative technology stack document for the project.
 
@@ -52,7 +60,7 @@ Exact response shape:
 
 - Primary API style: JSON over HTTP/HTTPS
 - Realtime notification for Web: WebSocket
-- OCR input transport: multipart file upload
+- Prescription upload: existing presigned object-storage upload; backend reads stored bytes. Internal local OCR transport: image bytes over loopback HTTP, with text/coordinate JSON returned.
 - Help-order speech-to-text provider: XFYUN voice dictation streaming WebAPI, proxied by `backend-v2`; credentials are environment variables only
 
 ### 3.4 Port baseline
@@ -559,3 +567,54 @@ The effective standard to follow now is:
 3. Pharmacist Web development follows the exact locked versions listed for `frontend/pharmacist`.
 4. Doctor Web development follows the exact locked versions listed for `frontend/yisheng/web-admin`.
 5. Any new backend implementation must target the `backend-v2` standard in Section 7 and Section 8.
+
+## Local OCR runtime (2026-10-06)
+
+- Windows-only host runtime: Python `3.13.16`, RapidOCR `3.9.2`, ONNX Runtime CPU `1.30.0`; PP-OCRv6 small detection/recognition and the matching mobile direction-classification model. Full dependency versions are in `ops/local-ocr/requirements.lock.txt`; published model SHA-256 values are in `ops/local-ocr/models.lock.json`.
+- Installation root: `D:\RapidOCR` (Python, venv, models, wheel downloads, cache, temporary files, logs and evidence). The existing C-drive Python and global PATH are retained. Downloads happen during installation only; runtime checks local hashes, disables model downloads and rejects Python outbound connections.
+- Serial internal service: `127.0.0.1:19090`; image bytes in, text/score/box JSON out. Java parses medication fields, requires `0.90` per admitted text/header and unambiguous layout, and retains the existing `0.80` structured-status gate. Recognition scores do not estimate clinical correctness.
+- Main backend and patient/pharmacist Web run natively. MySQL, Redis and MinIO use Docker. Verification uses a separate `yaoanshi-ocr-mysql` container at `18306`, database `yaoanshi_ocr_validation`, Redis DB `15`, and MinIO bucket `yaoanshi-ocr-validation`. The separate MySQL image is pinned by digest in `ops/local-ocr/compose.validation.yml`; the original MySQL container/data remains untouched. This machine currently reserves Windows TCP ports 13257-13356, including the regular 13306 mapping.
+- Runtime scripts record owned process IDs, start timestamps and executable paths in `D:\RapidOCR\processes.json`. Stop validates ownership and stops the recorded processes and their children only; Docker services, databases, buckets and test records are retained. No Windows startup task is installed.
+
+From `D:\yaoanshi`:
+
+```powershell
+# Install or verify the exact runtime and model files.
+powershell -NoProfile -ExecutionPolicy Bypass -File ops/local-ocr/install.ps1
+# Start the isolated Windows validation stack.
+powershell -NoProfile -ExecutionPolicy Bypass -File ops/local-ocr/start.ps1 -Validation
+# Stop the owned applications, retaining Docker services and all verification data.
+powershell -NoProfile -ExecutionPolicy Bypass -File ops/local-ocr/stop.ps1
+# Start/stop OCR alone when verifying failure and recovery.
+powershell -NoProfile -ExecutionPolicy Bypass -File ops/local-ocr/start.ps1 -OcrOnly
+powershell -NoProfile -ExecutionPolicy Bypass -File ops/local-ocr/stop.ps1 -OcrOnly
+```
+
+Validation commands:
+
+```powershell
+$env:PYTHONPYCACHEPREFIX = 'D:\RapidOCR\cache\pycache'
+& 'D:\RapidOCR\venv\Scripts\python.exe' -m unittest discover -s ops/local-ocr -p 'test_*.py' -v
+& 'D:\RapidOCR\venv\Scripts\python.exe' ops/local-ocr/benchmark.py
+# Stop owned applications first: Windows holds the backend JAR open, and the HTTP adapter unit test uses port 19090.
+powershell -NoProfile -ExecutionPolicy Bypass -File ops/local-ocr/stop.ps1
+mvn -q clean verify -f backend-v2/pom.xml
+# After restarting the validation stack, run the real browser flow using the existing
+# local fixture credential supplied through E2E_PHARMACIST_PASSWORD; never echo it.
+node frontend/huanzhe/scripts/e2e-local-ocr.mjs
+```
+
+The E2E script requires the generated rotated/blurred/blank inputs from `benchmark.py`. Evidence is retained under `D:\RapidOCR\results`: installer/wheel/model manifests, backend verification, benchmark JSON, browser result JSON and screenshots. The benchmark uses one synthetic demonstration prescription; it does not establish clinical accuracy or arbitrary hospital-template coverage. Upright demonstration and moderate blur produce correct drafts; the 90/180-degree samples and blank images enter manual review. Handwriting, ambiguous layouts and automatic image orientation correction are outside this delivery.
+## Patient reminder runtime (2026-10-06)
+
+Pinned official Capacitor 7 plugins: @capacitor/app 7.1.2; @capacitor/local-notifications 7.0.7; @capacitor/preferences 7.0.4. CapacitorHttp remains disabled, retaining the existing XHR and native HttpOnly-cookie transport. The local Android origin is http://127.0.0.1, matching the local API site. LocalPatientCorsConfig applies only outside prod and allows fixed patient/native origins and required headers on /app-api/**. It does not allow untrusted origins or expand professional API CORS. API routes and memory-only access tokens stay unchanged.
+
+Four native notification channels implement sound/vibration combinations, with null sound for silent channels and a bundled one-second WAV for audible alerts. Manifest includes VIBRATE and SCHEDULE_EXACT_ALARM. The notification plugin supplies POST_NOTIFICATIONS and boot restoration receivers. Browser foreground reminders use user-enabled Web Audio and navigator.vibrate where supported.
+
+## Patient family-account Android transport addition (2026-10-29)
+
+The existing `com.yaoanshi.patient` Capacitor APK serves both identities. A small `PatientCare` native bridge and Java HttpURLConnection session owner share refresh operations between the WebView and the family receiver; Web continues using Axios/Cookie refresh. Native refresh Cookies remain in the app CookieManager, access tokens stay in process memory, and JavaScript receives no refresh-token material. Bundled origin stays `http://127.0.0.1`; native API calls use the USB-forwarded patient proxy `http://127.0.0.1:3001`. Native request logging and application backup are disabled; cleartext is restricted to 127.0.0.1. No new third-party dependency or push SDK is introduced.
+
+The family `dataSync` foreground service polls the scoped inbox and current patient task window every 10 seconds, checks binding/task state before displaying metadata-only notices, and uses the existing four sound/vibration channels. It runs in the same APK and stops on logout/unbind. The current physical qualification target is Redmi K20 Pro / Android 11; Android foreground-service limits on other versions, force-stop and boot recovery are not qualified by this work. Existing patient scheduled/offline reminders remain available. UUID request IDs fall back to Web Crypto getRandomValues on older WebViews lacking randomUUID.
+
+Patient verification commands: `npm run lint`, `npm run test:unit:ci`, `npm run build`, then `npm run android:build`; API rule acceptance: `npm run e2e:family-care`. The Android build script consumes current Web dist, so Web build must precede it.

@@ -1,16 +1,35 @@
-﻿# IMPLEMENTATION_PLAN.md
+# IMPLEMENTATION_PLAN.md
 
 ## 1. Document role
 
-This document is the authoritative step-by-step implementation sequence for the MVP P0 release.
+This document owns the durable engineering sequence. Start with the current cycle below and read progress.txt for the active worktree's actual status. Earlier releases retain their original gates and historical results.
+
+### 医院试用准备周期（2026-12-12 起）
+
+本周期采用“研发0–7”标识。下文历史 Phase 0–8、T 系列及竞赛工作台的材料阶段各自保留原编号。以下是执行顺序，完成情况只在目标工作树的 progress.txt 维护。按根目录 AGENTS.md 选择本次需要的正式文档。进入单项开发时先核对适用的产品流程与契约，再复现、改动、回归并保留证据。仅在选型或科学依据影响决策时开展针对性调研。
+
+| 研发阶段 | 顺序与通过条件 |
+|---|---|
+| 0 基线 | 核实分支差异、未提交成果、可恢复版本及独立模拟环境。区分历史验收和当前复测。 |
+| 1 安全与正确性 | 先复现筛查异常放行、同批自报及草稿转移，再查计划重启、打卡冲突、工单并发、紧急提示、OCR漏行、统计分母和隐私。每项记录复现或排除依据，关键修复须有反例回归和数据库终态检查。 |
+| 2 医院流程 | 医生决策与药师依嘱执行，关联变更依据，支持单药和整计划暂停、恢复、停用。按行为、操作者、同步及医嘱状态分开核账。以模拟病例贯通家庭协同、分层随访及医生升级。 |
+| 3 技术深化 | 处方与药学筛查、行为异常与随访排序、弱网一致性分别保留可运行基线和对照场景。依赖真实纵向数据的预测留待条件具备。 |
+| 4 体验优化 | 业务流程稳定后统一三端设计，以老人独立完成任务、药师处理效率及跨端回归验收。阻断使用的交互问题在发现时处理。 |
+| 5 部署准备 | 先隔离模拟演示和试用环境，验证访问、备份恢复、故障回退。公开部署另行确认。真实试用前核实院方授权、数据边界与岗位制度。 |
+| 6 试用验证 | 按资源开展模拟、专业人员评价和获批随访，分开报告样本及结果。真实资源未到位不阻塞独立工程验证。 |
+| 7 版本交付 | 固定可复现版本，复核跨端流程、已知限制及演示备份。竞赛交付引用验收记录，材料排期不改变软件发布状态。 |
+
+分支基线、运行隔离、集成回归遵循根目录 AGENTS.md。医院联络准备、基线采集和部署可行性检查可提前进行。阶段通过不自动授权外部发送、真实数据接入或发布。
+
+### Historical MVP release rules
 
 Rules:
 
 1. This document defines execution order, not product scope or architecture rationale.
-2. `Standard document/PRD.md`, `APP_FLOW.md`, `TECH_STACK.md`, `FRONTEND_GUIDELINES.md`, and `BACKEND_STRUCTURE.md` are mandatory inputs for every implementation phase.
+2. Use the task-to-document matrix in AGENTS.md for relevant formal inputs.
 3. The removed `docs/` tree must not be recreated as a knowledge base, reference store, or plan output location.
 4. This document covers `P0` and `P0+` MVP phases, plus the Post-P0 trial readiness sprint.
-5. `P2` and later capabilities must stay in backlog and must not enter the primary build sequence.
+5. The original MVP excluded P2 and later capabilities. That scope does not classify new review findings.
 
 ## 1.5 Execution Status Summary (as of 2026-08-22)
 
@@ -32,10 +51,10 @@ Rules:
 
 **Current active work:** T8 closes SEC-005 with versioned provider disclosure, high-confidence text redaction, exact upstream-host allowlisting, fail-closed metadata-only audit, and patient-side policy loading. PR #40 passed its protected implementation and evidence runs with zero review conversations; the candidate awaits separate merge authorization. Android release signing and store publishing remain separate release-engineering work.
 
-**Flyway current latest:** V13 (`V13__ai_data_boundary.sql`). Next new migration must be V14.
+**Flyway current latest:** V15 (`V15__family_invitations_and_care_audit.sql`). Next new migration must be V16.
 
 **Known open items:**
-- `MEDICINE_OCR_API_KEY` must be set in `.env.local` for live OCR (graceful fallback if omitted)
+- OCR uses local RapidOCR at `127.0.0.1:19090`; start the Windows local OCR stack. No cloud OCR key is required; unavailable or unsupported recognition falls back to pharmacist review
 - SEC-005 T8 candidate passes local backend, patient Web/Android, migration, data-boundary, protected PR, and zero-conversation gates; delivery to `main` remains pending
 - Ops cleanup: `ops/sql/sec-003-clear-legacy-patient-id-card-masked.sql` needs to be run
 
@@ -1024,6 +1043,8 @@ Committed all Phase 6+7 backend + frontend + standard doc changes (57 files) to 
 
 ### Phase C — DeepSeek-OCR Integration ✅ (commit `201525c`)
 
+Historical delivery record: replaced by local RapidOCR on 2026-10-06; the cloud class and dedicated configuration below no longer exist in the active implementation.
+
 - `OcrProperties`: `@ConfigurationProperties` for `medicine.ocr.*`
 - `OcrService` interface + `OcrResult` (success/extractedText/confidence/responseJson)
 - `DeepSeekOcrService`: SiliconFlow vision API (`deepseek-ai/deepseek-vl2`), graceful fallback if key missing
@@ -1084,3 +1105,24 @@ The following items are intentionally excluded from the primary execution sequen
 6. Ops cleanup: `ops/sql/sec-003-clear-legacy-patient-id-card-masked.sql` (historical `id_card_masked` rows)
 7. S3 presigned URL upload end-to-end browser test (Phase B, pending manual verification)
 
+
+### Local OCR replacement (2026-10-06)
+
+Approved order: verify pinned installer/dependency/model provenance and a real sample -> install the loopback-only Python service -> replace the Java provider and add conservative geometry/label parsing -> verify structured persistence and manual fallback -> prepare isolated MySQL/Redis/MinIO data -> complete Web upload, original-image inspection, pharmacist correction/confirmation, failure/manual confirmation and recovery -> run backend verify, patient lint/unit/build and pharmacist build -> retain offline/performance/browser evidence.
+
+Public prescription endpoints/DTOs and Flyway V1-V13 remain unchanged. Cloud OCR is removed; other AI and speech providers are unchanged. Deployment covered here is the native Windows backend plus native OCR service. Docker-backend OCR integration and Android physical-device acceptance remain outside this delivery. Changes remain local without Git commit or push.
+## Local reminder and screenshot repair sequence (2026-10-06)
+
+Save defaults/transactions and UI regressions -> V14 timestamp correction and idempotent checkins -> seven-day task filling -> App/Web reminder runtime -> targeted/full backend gates -> patient lint/unit/Web and pharmacist build -> Capacitor sync and Android build -> real-device scenarios and screenshots. Preserve existing OCR/source edits. Local work only, no commit/push/merge. Rollback keeps additive V14 columns and can restore affected times from medication_task_time_v14_backup.
+
+## Pharmacist Android work-order qualification sequence (2026-10-28)
+
+Approved scope: independent professional sessions -> scoped notification inbox/stable event IDs -> structured current medications and review risks -> mobile queues/detail/status actions -> native single-session owner and foreground reception -> backend verify and Web/native build gates -> USB installation -> background/notification-click/current-order silence/reconnect deduplication -> continuously locked ten-minute event timing -> human sound/vibration feedback and retained evidence. Preserve unrelated local OCR/reminder/screenshot changes. Family-account expansion, vendor push/public deployment, force-stop/reboot recovery, commit/push/merge are outside this workstream.
+
+Gates: existing backend tests and JaCoCo floor; pharmacist Web and Android native tests/build; same-account Web/APK refresh/logout isolation; mobile business/error states and no horizontal overflow; metadata-only system notifications; new consultation and new-medication orders, patient followups and doctor decisions delivered within five seconds throughout the lock-screen check. System receipt/timing and human audible/tactile confirmation must be distinguished in acceptance records.
+
+## Same-patient-app family care sequence (2026-10-29)
+
+Approved order: invitation lifecycle/V15/transaction and identity tests -> login care-state routing and patient/family relationship UI -> shared prescription/profile/self-medication/help/checkin authorization and immutable operator attribution -> family overdue events, account-scoped realtime/inbox and binding-scoped cache -> targeted/full backend verify -> patient lint/unit/Web and affected professional build -> Capacitor sync/APK -> isolated API/concurrency/browser and USB device acceptance -> evidence and formal document synchronization.
+
+Keep existing OCR/reminder/professional Android work. No separate family app, new invitation SMS, external identity verifier, legacy backend changes or public push/deployment. Preserve valid historical relationships and actions; abort migration on conflicting legacy identities instead of selecting an owner. Rollback uses the pre-change local file snapshot and keeps additive V15/history; an older immediate-binding writer must not be re-enabled against the new authorization rules. Local implementation/qualification only; no commit/push/merge.

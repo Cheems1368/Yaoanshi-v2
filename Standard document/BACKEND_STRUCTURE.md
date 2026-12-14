@@ -121,7 +121,7 @@ Compatibility DTO for the existing auth endpoints. Official patient, pharmacist,
 | `accessToken` | `string` | Yes | JWT access token; official clients keep it in memory only |
 | `expiresIn` | `number` | Yes | Access token TTL in seconds |
 | `refreshExpiresIn` | `number` | Yes | Server-side refresh-session TTL in seconds |
-| `deviceId` | `string` | App only | Logical device identifier; professional sessions return `null` |
+| `deviceId` | `string` | Yes for new sessions | App logical device identifier; new professional Cookie sessions use a server-generated session UUID |
 
 `SessionTokenDTO` never contains `refreshToken`.
 
@@ -253,18 +253,21 @@ Columns:
 |---|---|---|---|---|---|
 | `id` | `BIGINT` | No |  | PK | relation id |
 | `patient_id` | `BIGINT` | No |  | `IDX_binding_patient` | target patient |
-| `family_account_id` | `BIGINT` | No |  | `IDX_binding_family` | app account with `account_type = FAMILY` |
+| `family_account_id` | `BIGINT` | No |  | `IDX_binding_family` | recipient account; pending invitation preserves role, ACTIVE requires FAMILY |
 | `relationship_type` | `VARCHAR(20)` | Yes |  |  | spouse, child, caregiver, other |
-| `status` | `VARCHAR(20)` | No | `'ACTIVE'` | `IDX_binding_status` | `ACTIVE`, `UNBOUND` |
-| `authorized_at` | `DATETIME` | No |  |  | binding authorization time |
+| `status` | `VARCHAR(20)` | No | `'ACTIVE'` | `IDX_binding_status` | `PENDING`, `ACTIVE`, `REJECTED`, `CANCELLED`, `EXPIRED`, `SUPERSEDED`, `UNBOUND` |
+| `authorized_at` | `DATETIME` | Yes |  |  | family acceptance time; null while pending |
+| `family_display_name` | `VARCHAR(64)` | Yes |  |  | invited/accepted caregiver name |
+| `invited_at` | `DATETIME` | Yes |  |  | invitation creation time |
+| `expires_at` | `DATETIME` | Yes |  |  | seven-day pending invitation deadline |
 | `unbound_at` | `DATETIME` | Yes |  |  | unbind time |
 | `unbound_reason` | `VARCHAR(255)` | Yes |  |  | optional |
 | audit columns | standard |  |  |  |  |
 
 Constraints:
 
-1. Unique active binding: `tenant_id + patient_id + family_account_id + deleted`
-2. Maximum two active family bindings per patient is enforced by service rule.
+1. V15 uniquely constrains `tenant_id + active_family_account_id`; the generated account id is null outside ACTIVE, non-deleted rows.
+2. Maximum two ACTIVE plus unexpired PENDING relationships per patient is enforced under the identity transaction guard. One family has at most one ACTIVE relationship, additionally enforced by a generated-column unique index.
 3. Unbound rows remain queryable for history but lose permission immediately.
 
 #### Table: `otp_login_log`
@@ -382,7 +385,7 @@ Columns:
 | `patient_id` | `BIGINT` | No |  | `IDX_prescription_patient` | target patient |
 | `source_type` | `VARCHAR(20)` | No |  |  | `PHOTO_UPLOAD`, `MANUAL`, `LEGACY_IMPORT` |
 | `status` | `VARCHAR(20)` | No | `'UPLOADED'` | `IDX_prescription_status` | `UPLOADED`, `OCR_DONE`, `PHARMACIST_CONFIRMED`, `PLAN_GENERATED`, `REJECTED` |
-| `ocr_confidence` | `DECIMAL(5,2)` | Yes |  |  | 0-100 |
+| `ocr_confidence` | `DECIMAL(5,2)` | Yes |  |  | 0-1 recognition admission score; not clinical correctness probability |
 | `uploaded_file_asset_id` | `BIGINT` | No |  | `FK_prescription_file` | original image |
 | `submitted_by_type` | `VARCHAR(20)` | No |  |  | `PATIENT`, `FAMILY`, `PHARMACIST` |
 | `submitted_by_id` | `BIGINT` | No |  |  | logical submitter |
@@ -457,10 +460,20 @@ Columns:
 
 T4 OCR rules:
 
-1. OCR prompt must ask for medication detail only and must not extract patient identity fields.
+1. Local `RAPIDOCR_LOCAL` extracts text/boxes in Python; Java identifies medication tables or explicit medication labels. Only medication-region text and safe structured drafts may be stored. Identity headers and diagnosis are excluded; unsupported layouts store no whole-page text.
 2. Structured OCR with confidence `>= 0.80` and at least one item writes `prescription_item.source = OCR` and sets prescription status to `OCR_DONE`.
 3. Low-confidence, empty, or failed OCR keeps the prescription in manual review flow and records `failure_reason`.
 4. Stored OCR record may keep safe structured JSON and extracted medication text; do not persist image base64 or full upstream raw payload.
+
+Local OCR rules (2026-10-06):
+
+- `OcrService.performOcr(byte[], contentType)` and public prescription DTOs/endpoints stay unchanged; no schema migration.
+- Every prefilled drug name/field and table header used for admission requires score `>= 0.90` and unambiguous row/column association. Lower-score optional fields stay empty; lower-score names do not create draft items. Overall admission score is the minimum of used text/header scores, not a calibrated clinical correctness probability.
+- Missing dosage, route and duration stay null. Drug specification is never substituted for dose. Frequency/route/dose in a usage cell are extracted only from explicit text; unknown layouts and merged/duplicate columns fall back to manual review.
+- Successful and failed records identify `RAPIDOCR_LOCAL`; manual cases retain a failure code and safe medication text only when its region is known. No valid items means no `OCR_DONE`; pharmacist confirmation remains authoritative.
+- Internal `GET http://127.0.0.1:19090/health` reports model readiness. `POST /ocr` accepts at most 10 MiB of JPEG/PNG/WebP bytes with the matching image Content-Type, returning `{blocks:[{text,score,box:[[x,y],...] }],elapsedMs}`. Empty/no-text responses and invalid images are handled separately. No remote image URLs are accepted.
+- Backend connects only to the exact loopback `/ocr` endpoint (2-second connect / 30-second request timeout), bypasses proxies and refuses redirects. `MEDICINE_LOCAL_OCR_BASE_URL` replaces cloud OCR configuration; old OCR API keys, model and base-URL variables are unused.
+- Models are explicitly local and hash-verified; runtime downloads and Python outbound connections are blocked. The internal endpoint is not exposed to patients or browsers. Rotation samples currently fall back to manual review when coordinates no longer describe an upright medication table.
 
 ### 4.5 Medication domain
 
@@ -492,6 +505,9 @@ Constraints:
 
 1. Only one `ACTIVE` plan is allowed per patient at a time.
 2. New active plan replaces the old plan by marking old row `REPLACED`.
+3. Serialize activation by tenant and patient under the patient row lock. Check all active IDs. Multiple active rows block activation for manual review. Retrying the sole active ID returns the existing detail without writes. Only a draft may transition to active.
+4. Plan pre-screen returns `expectedActivePlanId` (nullable Long). Submit the same value with `PlanActivationRequest` or a direct ACTIVE create/update. Missing or null means no current plan. A stale value, an ineligible version or multiple active rows yields business code 409. Refresh and screen again after a competing change. The identifier is a concurrency check, not proof of acknowledgement.
+5. Reject future or expired activation with code 400. A previously saved draft survives. A direct ACTIVE write rolls back entirely. Use the requested start for initial activation. For replacement use the UTC switch instant at second precision as the new start and cap the previous end at that instant. Write REPLACED and ACTIVATED events in the same transaction.
 
 #### Table: `medication_plan_item`
 
@@ -505,6 +521,7 @@ Columns:
 |---|---|---|---|---|---|
 | `id` | `BIGINT` | No |  | PK | plan item id |
 | `plan_id` | `BIGINT` | No |  | `IDX_plan_item_plan` | parent plan |
+| `source_self_reported_medication_id` | `BIGINT` | Yes | NULL | unique (tenant_id, plan_id, source_self_reported_medication_id) | candidate until activation, retained for audit |
 | `drug_name` | `VARCHAR(128)` | No |  | `IDX_plan_item_drug_name` | medicine name |
 | `drug_spec` | `VARCHAR(128)` | Yes |  |  | spec |
 | `dosage` | `VARCHAR(64)` | No |  |  | dose |
@@ -543,6 +560,7 @@ Rules:
 1. Dose tasks are generated ahead of execution.
 2. When a plan changes, all future non-triggered tasks for the same day are recalculated immediately.
 3. Past tasks are never rewritten to a new plan version.
+4. At replacement, soft-delete old tasks scheduled at or after the switch only if both task and notification are PENDING, no effective pointer exists and no effective check-in exists. Preserve handled, already triggered and earlier tasks. Initial generation (up to 30 Beijing calendar days) and rolling seven-day fill both include the new start and configured end, excluding earlier and later instants.
 
 #### Table: `medication_checkin_record`
 
@@ -623,11 +641,21 @@ Status state machine:
 - `STOPPED` — pharmacist or patient stopped tracking
 - `TRANSFERRED` — pharmacist moved the drug into the formal medication plan
 
+V17 adds nullable `medication_plan_item.source_self_reported_medication_id`, unique within tenant and plan. Item DTOs accept `sourceSelfReportedMedicationId` on drafts and return it with server-derived `sourceDosage`. No historical inference. Revisions of active plans start without candidate sources.
+`POST /admin-api/medication-plans/{id}/activate` accepts an optional body with `dosageConfirmations`, one per changed dose, containing `planItemId`, `sourceSelfReportedMedicationId`, `originalDosage` (nullable) and `targetDosage`. Both checks exclude only the bound active source IDs. Lock, revalidate, screen, activate, generate tasks, transfer and audit in one transaction. Legacy mark-transferred only acknowledges an exact completed active mapping.
+
 Business rules:
 
 1. On submission, system auto-creates a `help_order` with `category = NEW_MEDICATION_REVIEW`.
 2. DDI screening for `POST /app-api/ddi/screen` includes all `ACTIVE` self-reported medications as background drugs.
 3. Patient can only stop their own PENDING records (withdraw); pharmacist can stop any ACTIVE record.
+
+#### 研发 1.3 自报筛查契约（V16）
+
+- `POST /app-api/ddi/screen` 可选 `scenario=SELF_REPORT`。仅此场景加入同批及其他批次待审核背景。对本批逐项检查禁忌，按规则与规范化药物对去重，来源集合 `sources` 取 BATCH、PLAN、ACTIVE、PENDING。默认处方场景和正式计划筛查保持原范围。
+- 自报创建忽略旧 query priority。请求体可携带 `confirmationToken`，服务端复筛后按患者、药名列表和告警校验签名。需要确认时返回 CommonResult 业务码 409、DDI_CONFIRMATION_REQUIRED 和最新筛查结果，不写入。相同患者重复使用同一已提交凭据返回原批次。
+- 工单和患者自报列表增加 screeningStatus、screeningRiskLevel、screeningCheckedAt。工单表 screening_status 为 COMPLETED 或 PENDING_RECHECK。screening_result_json、screening_risk_level（HIGH/MEDIUM/NONE）及 screening_checked_at 保存最近成功快照，首次失败为空。screening_failure_code 记录故障类别，confirmation_hash 在租户内唯一。旧未结束审核单迁为待核，历史紧急标记保留至成功复筛。
+- 药师待处理队列分页前按 URGENT、PENDING_RECHECK、MEDIUM、其余排序，同档 create_time、id 倒序。详情从快照读取 patientContext.medicationRiskCards。审核和复筛按工单加锁，未通过返回 409 DDI_RECHECK_REQUIRED。自报筛查使用独立只读事务，查询超时预算为 4 秒。只允许筛查依赖异常降级，工单、药品和事件原子写入，提交后通知。
 
 ### 4.6 Help order domain
 
@@ -1104,8 +1132,8 @@ Note: `drug_catalog` is a standalone lookup table with no foreign-key relationsh
 | `GET` | `/app-api/patients/me/health-profile` | Yes | none | `PatientHealthProfileDTO` | none |
 | `PUT` | `/app-api/patients/me/health-profile` | Yes | `PatientHealthProfileUpdateRequest` | `PatientHealthProfileDTO` | upsert `patient_health_profile` |
 | `GET` | `/app-api/patients/me/family-bindings` | Yes | none | family binding list | none |
-| `POST` | `/app-api/patients/me/family-bindings` | Yes | family binding request | created binding | write `patient_family_binding` |
-| `DELETE` | `/app-api/patients/me/family-bindings/{id}` | Yes | none | none | soft-delete binding, revoke permissions |
+| `POST` | `/app-api/patients/me/family-bindings` | Yes | mobile, required name/relationship | PENDING invitation DTO | creates a seven-day invitation, without changing account role or granting data access |
+| `DELETE` | `/app-api/patients/me/family-bindings/{id}` | Yes | none | Boolean | owner cancels/unbinds, or the family leaves their own active relationship; preserve history |
 
 #### Medication plan and task
 
@@ -1149,8 +1177,8 @@ Reminder stage rules:
 
 | Method | Path | Auth | Request | Response `data` | Side effects |
 |---|---|---|---|---|---|
-| `POST` | `/app-api/self-reported-medications` | Yes | `SelfReportedMedicationCreateRequest` | `SelfReportedMedicationDTO` | write `self_reported_medication`, auto-create `NEW_MEDICATION_REVIEW` help order, optional DDI screening |
-| `GET` | `/app-api/self-reported-medications` | Yes | page/status query | paged `SelfReportedMedicationDTO` list | none |
+| `POST` | `/app-api/self-reported-medications` | Yes | `SelfReportedMedicationCreateRequest` | `SelfReportedMedicationDTO[]` | write `self_reported_medication`, auto-create `NEW_MEDICATION_REVIEW` help order, mandatory server screening |
+| `GET` | `/app-api/self-reported-medications` | Yes | none | `SelfReportedMedicationDTO[]` | none |
 | `POST` | `/app-api/self-reported-medications/{id}/withdraw` | Yes | none | updated DTO | set status to `STOPPED` (patient-initiated) |
 | `POST` | `/app-api/self-reported-medications/{id}/stop` | Yes | none | updated DTO | set status to `STOPPED` (pharmacist-initiated via admin API boundary) |
 
@@ -1202,6 +1230,8 @@ Reminder stage rules:
   - `patientSummary`: patient-friendly short description (optional, falls back to `message`)
 
 Business rules:
+
+For SELF_REPORT, apply the batch, source and confirmation rules in section 4.5 above. Default behavior follows.
 
 1. Reads patient's current ACTIVE medication plan items **and** all ACTIVE self-reported medication records as the "existing drugs" set
 2. Matches new drug names against existing drugs using `ddi_rule` (HIGH + MEDIUM)
@@ -1300,11 +1330,17 @@ Existing `/admin-api/system/auth/login`, `/refresh-token`, and `/logout` contrac
 |---|---|---|---|---|---|
 | `GET` | `/admin-api/medication-plans/{id}` | pharmacist | none | `MedicationPlanDTO` | none |
 | `POST` | `/admin-api/medication-plans` | pharmacist | `MedicationPlanDTO` | created plan | create plan/items, events |
-| `PUT` | `/admin-api/medication-plans/{id}` | pharmacist | update DTO | updated plan | create new version, replace active plan, recalc tasks |
-| `POST` | `/admin-api/medication-plans/{id}/activate` | pharmacist | none | active plan summary | activate plan, generate/recalc tasks |
+| `PUT` | `/admin-api/medication-plans/{id}` | pharmacist | update DTO | updated plan | create a new version, perform activation only for ACTIVE |
+| `POST` | `/admin-api/medication-plans/{id}/activate` | pharmacist | optional `PlanActivationRequest` | active plan summary | validate dose changes, screen, activate, generate tasks, transfer and audit atomically |
 | `GET` | `/admin-api/medication-plans/{id}/tasks` | pharmacist | date range | task list | none |
 | `GET` | `/admin-api/medication-plans/{id}/adherence-report` | pharmacist | range | export metadata / report | read-only export |
-| `GET` | `/admin-api/medication-plans/{id}/ddi-check` | pharmacist | none | list of `AppDdiAlert` | check DDI conflicts before activation; reads plan items as new drugs against patient ACTIVE self-reported meds |
+| `GET` | `/admin-api/medication-plans/{id}/ddi-check` | pharmacist | none | `AdminDdiScreenResult` with `alerts: AdminDdiRiskCardDTO[]` and nullable `expectedActivePlanId` | screen persisted plan items against one another, active self-reports and patient health information |
+
+Plan activation screening
+
+- Explicit activation and create/update with `status=ACTIVE` must screen the persisted target version inside the write transaction before replacing plans, changing tasks or appending `ACTIVATED`. Ordinary draft saves do not require screening.
+- Missing usable drug names, screening errors, null results or absent alert lists fail the check with HTTP 400 and `CommonResult` code `40036`. Never return internal exception details. A failed activation preserves the previously committed draft, active plan, tasks and events. Direct ACTIVE writes roll back the entire new version including items and events.
+- A completed check can return alerts. The pharmacist UI requires confirmation for these. The activation API does not validate an acknowledgement token or bind it to a rule revision.
 
 #### Help order
 
@@ -1319,11 +1355,12 @@ Existing `/admin-api/system/auth/login`, `/refresh-token`, and `/logout` contrac
 | `POST` | `/admin-api/help-orders/{id}/reject` | pharmacist or doctor | reject DTO | updated order | set rejected |
 | `POST` | `/admin-api/help-orders/{id}/close` | pharmacist or doctor | close DTO | updated order | close order, trigger satisfaction reminder |
 | `POST` | `/admin-api/help-orders/{id}/doctor-decision` | doctor | `{ decisionResult, content }`, where `decisionResult` is `ADOPTED` or `NOT_ADOPTED` | updated order | append `DOCTOR_DECISION`, close order, notify patient and responsible pharmacist |
-| `GET` | `/admin-api/help-orders/self-reported-medications` | pharmacist | page query | paged `NEW_MEDICATION_REVIEW` order list | none |
-| `POST` | `/admin-api/help-orders/{id}/acknowledge` | pharmacist | none | updated order | set self-reported medication status to `ACTIVE`, acknowledge review |
-| `POST` | `/admin-api/help-orders/{id}/reject-medication` | pharmacist | `SelfReportedMedicationRejectRequest` | updated order | set self-reported medication status to `STOPPED`, record reason |
-| `GET` | `/admin-api/help-orders/{id}/transfer-prefill` | pharmacist | none | prefill data for medication plan | read-only, returns drug name and dosage for plan creation |
-| `POST` | `/admin-api/help-orders/{id}/mark-transferred` | pharmacist | none | updated order | set self-reported medication status to `TRANSFERRED`, link `transferred_plan_item_id` |
+| `GET` | `/admin-api/help-orders/{id}/self-reported-medications` | pharmacist | none | batch rows | none |
+| `POST` | `/admin-api/help-orders/{id}/self-reported-medications/rescreen` | pharmacist | none | screening status | refresh snapshot and priority, append DDI_RESCREEN |
+| `POST` | `/admin-api/help-orders/{id}/self-reported-medications/{srmId}/acknowledge` | pharmacist | none | updated row | requires COMPLETED |
+| `POST` | `/admin-api/help-orders/{id}/self-reported-medications/{srmId}/reject` | pharmacist | rejection reason | updated row | STOPPED |
+| `GET` | `/admin-api/help-orders/{id}/self-reported-medications/{srmId}/transfer-prefill` | pharmacist | none | prefill | requires COMPLETED |
+| `POST` | `/admin-api/help-orders/{id}/self-reported-medications/{srmId}/mark-transferred` | pharmacist | planItemId | void | requires COMPLETED and the exact already transferred active item |
 
 #### DDI and notification
 
@@ -1421,6 +1458,7 @@ The document must use stable business codes. Minimum required set:
 | `HELP_ORDER_VOICE_TRANSCRIBE_UNAVAILABLE` | speech transcription cannot be started |
 | `PRESCRIPTION_OCR_LOW_CONFIDENCE` | OCR result requires manual review |
 | `DDI_CONFIRM_REQUIRED` | high-risk interaction requires pharmacist confirmation |
+| `MED_PLAN_DDI_SCREENING_FAILED` (40036) | medication plan screening incomplete or unavailable |
 | `FILE_UPLOAD_INVALID_TYPE` | unsupported file type |
 | `FILE_UPLOAD_TOO_LARGE` | file too large |
 | `AI_CONSENT_REQUIRED` | current versioned AI consent is missing |
@@ -1584,3 +1622,50 @@ For any future `backend-v2` work, implementers must read this file as follows:
 2. New DTOs must align with the names and semantics defined in Section 6.
 3. Any new endpoint that changes route prefix, response shape, status flow, or storage target must update this file in the same change.
 4. If a later iteration needs multi-hospital identity, new tables may be added, but current single-institution rules remain valid until this file is revised.
+
+## V14: medication reminders and offline checkins (2026-10-06)
+
+GET /app-api/dose-tasks/reminder-window returns CommonResult<MedicationReminderWindowDTO>: patientId, nullable planId/planVersion, windowStart/windowEnd (Beijing dates, today through today+6), and tasks using DoseTaskDTO. Existing patient/family access context is enforced. A plan lock serializes missing-task filling for valid dates of the active plan.
+
+Plan HH:mm values are Asia/Shanghai wall times; scheduled_at and locked_after store UTC, while task_date is the Beijing calendar date. V14 snapshots unhandled legacy task times in medication_task_time_v14_backup before correcting them once; historical handled tasks/checkins stay unchanged.
+
+POST /app-api/checkins and PUT /app-api/checkins/{id}/correct add optional clientRequestId (UUID) and expectedLastEffectiveCheckinId. With a request ID, null expected ID means no effective record. A task lock and transaction enforce conflict detection before writing. Retries return the original record; mismatched reuse is CHECKIN_REQUEST_ID_REUSED, concurrent changes are CHECKIN_SYNC_CONFLICT. The nullable column client_request_id is unique by tenant_id/operator_id/request ID. Legacy requests remain compatible; correction keeps its 24-hour limit. New migrations start at V15.
+
+Profile and questionnaire saves are transactional; new profiles default real_name_verified to false, while omitted verification fields retain existing state.
+
+Local Android qualification uses the fixed http://127.0.0.1 App origin. Non-prod CORS allows that origin plus existing localhost/127.0.0.1 patient port 3001 origins, credentials, GET/POST/PUT/DELETE/OPTIONS, and Authorization/Content-Type/tenant-id/X-Auth-Refresh headers. prod and professional API policies retain their existing behavior.
+
+## Pharmacist Android additive contracts (2026-10-28)
+
+Official professional `/admin-api/system/auth/session/login` creates an independent server UUID, carried in the existing JWT `deviceId` claim and `SessionTokenDTO.deviceId`. Redis refresh keys append `:<sessionId>` to `admin:session:refresh:<tenantId>:<userId>`. Refresh preserves this ID and rotates only its hash; logout revokes only the matching session/hash. Tokens without the claim retain the legacy key behavior. Web and APK logins therefore coexist without invalidating each other's refresh state. No schema migration is required.
+
+`GET /admin-api/notifications/inbox?afterId=...` returns `CommonResult<NotificationInboxDTO>`: `items`, `cursor` (notification-log ID), `hasMore`. Each item contains only `notificationId`, `businessId`, `businessType`, `createdAt`. Omitted `afterId` returns an empty initial page plus current anchor. Subsequent pages process at most 100 raw rows; cursor advances even when order ACL filters rows out. Tenant, pharmacist target (own ID or shared target 0), and existing help-order read permissions apply. Supported types are `HELP_ORDER_SUBMITTED`, `NEW_MEDICATION_REVIEW`, `HELP_ORDER_PATIENT_REPLY`, `HELP_ORDER_DOCTOR_DECISION`; failed dispatch logs remain replayable. WebSocket envelopes add the stable `notificationId` used to deduplicate replay and live events.
+
+Help-order detail `patientContext` adds `activePlanItems` and `selfReportedMedications`, each using `MedicationContextDTO(id,drugName,dosage,frequencyCode,instructions,status)`. Formal items come from the current active plan; self-reports include only `PENDING/ACTIVE`. New-medication review additionally returns `medicationRiskCards` (existing `AdminDdiRiskCardDTO`) and UTC ISO `medicationRiskCheckedAt`, computed against current medications using the authenticated tenant. These are current rule results, not a submission-time snapshot. Acknowledgment/rejection requires an open pharmacist-stage order; historical review data remains readable.
+
+The APK shares a single in-memory native session owner between UI requests and the foreground service. Refresh Cookies stay in the native CookieJar; access tokens are memory-only and request logging is disabled. Business authorization continues to use Bearer tokens. Local native transport is fixed to the USB-forwarded pharmacist proxy; it accepts only `/admin-api/` paths and does not follow redirects.
+
+Claim/reply/escalation persists `responsible_pharmacist_id` with the state update when initially assigning an unbound order. This retained responsibility controls pharmacist visibility and doctor-decision delivery after the current handler changes to a doctor. Qualification reads the claimed order back before escalation to prevent a memory-only assignment from passing mocked service checks.
+
+## V15: family invitation, authorization and care attribution (2026-10-29)
+
+All routes remain on backend-v2 under `/app-api/**` with `CommonResult<T>`. Existing family-create semantics intentionally change from immediate ACTIVE authorization to PENDING invitation; no compatibility path may bypass acceptance. Binding lists return ACTIVE plus unexpired PENDING entries, so list length is occupied capacity. DTO additions: patientId/patientName, familyDisplayName, masked family mobile, invitedAt/expiresAt. Patients own invitation management; family can only accept/reject invitations addressed to their account and leave their own relationship.
+
+New endpoints:
+
+| Method | Route | Result / action |
+|---|---|---|
+| GET | `/app-api/family-invitations` | current account's unexpired PENDING invitations |
+| POST | `/app-api/family-invitations/{id}/accept` | accept with required familyDisplayName/relationshipType; return ACTIVE binding DTO |
+| POST | `/app-api/family-invitations/{id}/reject` | reject own pending invitation; return Boolean |
+| GET | `/app-api/notifications/inbox?afterId=` | `NotificationInboxDTO`; omitted cursor initializes silently at current anchor; items contain notificationId/businessId/businessType/createdAt |
+
+`AppCurrentAccountDTO` adds accountId, careBindingId, careStatus (ACTIVE/INVITED/NONE), pendingInvitationCount and careRelationship. Patient-bound and family-bound accounts both use the existing patient summary and business endpoints. Invite creation preserves any existing account role; acceptance rejects accounts owning patient records, converts a non-patient-owning account to FAMILY, and supersedes all its other PENDING invitations. Self-patient enrollment also takes the same guard before the first database consistent read, preventing a MySQL repeatable-read race with acceptance.
+
+V15 checks legacy duplicate/over-capacity/dual-patient-identity relationships before schema mutation and aborts for manual reconciliation without deleting records. It adds nullable authorization time, invitation fields, a unique active-family key, `family_binding_guard` (tenant row locked during short identity transitions), `patient_care_operation` and `family_dose_reminder`. V1–V14 remain unchanged; the next migration is V16. Valid old ACTIVE bindings remain valid; unknown historical actor names remain unknown.
+
+Care writes recheck the live family relationship and hold a shared binding lock through their transaction. Actual operator identity comes from the server account/context. `patient_care_operation` is append-only metadata: patient/resource type/id, actual operator account/type, binding id, frozen name/relationship and timestamp. It contains no identity-material values, request bodies or credentials. Checkin, prescription, self-medication, help-order and profile/health DTOs add optional `careOperator`; help event operatorName uses the event snapshot. Profile confirmation validates required information/identifier format, uses server time, hashes replacement identity material and never exposes its original value; the confirmation is information completion, not an external verification result.
+
+App WebSocket subscriptions are account-scoped (`APP_ACCOUNT`). For patient events, recipient resolution reads current patient ownership and ACTIVE family relationships on every dispatch. Unbinding sends metadata-only context-change events after commit. Former family subscriptions never retain a patient-group authorization. The inbox applies the same live relationship boundary and filters stale dose events against their original binding and current pending task.
+
+Every 30 seconds the family reminder scan expires invitations and finds pending tasks overdue by at least 30 minutes within the preceding 24 hours. It rechecks binding/task under locks, reserves `(tenant_id, binding_id, dose_task_id)` once, and persists/distributes `MEDICATION_FAMILY_REMINDER`. Existing delivery status SENT means dispatch/inbox persistence, not proof of physical device sound. Checkins publish `MEDICATION_STATE_CHANGED` after commit. Android separately verifies the live task before showing a notification and removes handled-task notices on synchronization.
