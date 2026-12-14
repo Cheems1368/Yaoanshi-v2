@@ -1,7 +1,6 @@
 package com.medicine.service.notification;
 
 import com.medicine.domain.identity.AppAccount;
-import com.medicine.domain.identity.Patient;
 import com.medicine.service.auth.AppPatientService;
 import com.medicine.service.auth.JwtClaims;
 import com.medicine.service.auth.JwtTokenService;
@@ -39,17 +38,14 @@ class AppNotificationWebSocketAuthenticatorTest {
 
         AppAccount account = new AppAccount();
         account.setId(101L);
-        Patient patient = new Patient();
-        patient.setId(201L);
 
         when(jwtTokenService.parse("good-token")).thenReturn(claims);
-        when(appPatientService.requireAccessContext("13800138000"))
-                .thenReturn(new AppPatientService.AccessContext(account, patient, "PATIENT"));
+        when(appPatientService.requireAppAccount("13800138000")).thenReturn(account);
 
         AppNotificationWebSocketAuthenticator.SessionTarget target = authenticator.authenticate("good-token");
 
         assertThat(target).isNotNull();
-        assertThat(target.targetType()).isEqualTo("PATIENT");
-        assertThat(target.targetId()).isEqualTo(201L);
+        assertThat(target.targetType()).isEqualTo("APP_ACCOUNT");
+        assertThat(target.targetId()).isEqualTo(101L);
     }
 }

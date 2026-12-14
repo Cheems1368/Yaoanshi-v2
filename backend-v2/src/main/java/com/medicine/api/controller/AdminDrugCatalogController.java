@@ -35,3 +35,4 @@ public class AdminDrugCatalogController {
         return CommonResult.ok(drugCatalogService.search(q, limit));
     }
 }
+

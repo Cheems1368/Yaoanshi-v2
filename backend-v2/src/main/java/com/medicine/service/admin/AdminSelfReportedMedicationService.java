@@ -19,17 +19,27 @@ import com.medicine.service.auth.JwtClaims;
 import com.medicine.service.auth.ProfessionalIdentityService;
 import com.medicine.service.notification.NotificationDispatchService;
 import org.springframework.stereotype.Service;
+import com.medicine.service.app.SelfReportScreening;
+import com.medicine.repository.identity.PatientMapper;
+import org.springframework.transaction.annotation.Isolation;
+import com.medicine.service.app.CareOperationService;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
+import java.util.TreeMap;
+import java.util.TreeSet;
 import java.util.Map;
 import java.util.Objects;
 
 @Service
 public class AdminSelfReportedMedicationService {
+
+    private final SelfReportScreening screening;
+    private final PatientMapper patients;
+    private final CareOperationService careOperations;
 
     private static final long DEFAULT_TENANT_ID = 1L;
     private static final String OPERATOR_TAG = "admin-self-report";
@@ -43,6 +53,9 @@ public class AdminSelfReportedMedicationService {
     private final NotificationDispatchService notificationDispatchService;
 
     public AdminSelfReportedMedicationService(
+            SelfReportScreening screening,
+            PatientMapper patients,
+            CareOperationService careOperations,
             SelfReportedMedicationMapper selfReportedMedicationMapper,
             HelpOrderMapper helpOrderMapper,
             HelpOrderEventMapper helpOrderEventMapper,
@@ -51,6 +64,9 @@ public class AdminSelfReportedMedicationService {
             ProfessionalIdentityService professionalIdentityService,
             NotificationDispatchService notificationDispatchService
     ) {
+        this.screening = screening;
+        this.patients = patients;
+        this.careOperations = careOperations;
         this.selfReportedMedicationMapper = selfReportedMedicationMapper;
         this.helpOrderMapper = helpOrderMapper;
         this.helpOrderEventMapper = helpOrderEventMapper;
@@ -58,6 +74,32 @@ public class AdminSelfReportedMedicationService {
         this.medicationPlanMapper = medicationPlanMapper;
         this.professionalIdentityService = professionalIdentityService;
         this.notificationDispatchService = notificationDispatchService;
+    }
+
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public String rescreen(JwtClaims claims, Long workOrderId) {
+        helpOrderMapper.lockOrder(resolveTenantId(claims), workOrderId);
+        var access = requireWorkOrderAccess(claims, workOrderId);
+        HelpOrder order = access.order();
+        ensureReviewIsOpen(order);
+        var patient = patients.selectByIdAndTenant(access.tenantId(), order.getPatientId());
+        if (patient == null || !"NEW_MEDICATION_REVIEW".equals(order.getCategory())) {
+            throw new BusinessException(404, "HELP_ORDER_NOT_FOUND");
+        }
+        var names = selfReportedMedicationMapper.selectByWorkOrderId(access.tenantId(), workOrderId).stream()
+                .filter(row -> patient.getId().equals(row.getPatientId()))
+                .filter(row -> "ACTIVE".equals(row.getStatus()) || "PENDING".equals(row.getStatus()))
+                .map(SelfReportedMedication::getDrugName).toList();
+        if (names.isEmpty()) throw new BusinessException(409, "NO_REVIEWABLE_MEDICATION");
+        var result = screening.evaluate(access.tenantId(), patient, names, workOrderId);
+        var now = LocalDateTime.now(ZoneOffset.UTC);
+        screening.apply(order, result, now);
+        order.setUpdater(claims.getSubject());
+        order.setUpdateTime(now);
+        helpOrderMapper.updateScreening(order);
+        addWorkOrderEvent(access.tenantId(), order, "DDI_RESCREEN", "PHARMACIST", access.pharmacistId(),
+                order.getScreeningStatus(), now);
+        return order.getScreeningStatus();
     }
 
     public List<SelfReportedMedicationDTO> listForWorkOrder(JwtClaims claims, Long workOrderId) {
@@ -69,9 +111,12 @@ public class AdminSelfReportedMedicationService {
                 .toList();
     }
 
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public SelfReportedMedicationDTO acknowledge(JwtClaims claims, Long workOrderId, Long id) {
+        helpOrderMapper.lockOrder(resolveTenantId(claims), workOrderId);
         WorkOrderAccess access = requireWorkOrderAccess(claims, workOrderId);
+        ensureReviewIsOpen(access.order());
+        SelfReportScreening.requireCompleted(access.order());
         SelfReportedMedication srm = requireForWorkOrder(access, id);
         if (!"PENDING".equals(srm.getStatus())) {
             throw new BusinessException(400, "SELF_REPORT_NOT_PENDING");
@@ -91,9 +136,11 @@ public class AdminSelfReportedMedicationService {
         return toDto(srm);
     }
 
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public SelfReportedMedicationDTO reject(JwtClaims claims, Long workOrderId, Long id, String reason) {
+        helpOrderMapper.lockOrder(resolveTenantId(claims), workOrderId);
         WorkOrderAccess access = requireWorkOrderAccess(claims, workOrderId);
+        ensureReviewIsOpen(access.order());
         SelfReportedMedication srm = requireForWorkOrder(access, id);
         if (!"PENDING".equals(srm.getStatus())) {
             throw new BusinessException(400, "SELF_REPORT_NOT_PENDING");
@@ -120,9 +167,13 @@ public class AdminSelfReportedMedicationService {
         return toDto(srm);
     }
 
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public TransferPrefillDTO getTransferPrefill(JwtClaims claims, Long workOrderId, Long id) {
+        helpOrderMapper.lockOrder(resolveTenantId(claims), workOrderId);
         WorkOrderAccess access = requireWorkOrderAccess(claims, workOrderId);
+        SelfReportScreening.requireCompleted(access.order());
         SelfReportedMedication srm = requireForWorkOrder(access, id);
+        requireTransferable(access, srm);
         TransferPrefillDTO dto = new TransferPrefillDTO();
         dto.setDrugName(srm.getDrugName() != null ? srm.getDrugName() : "");
         dto.setDosage(srm.getDosage() != null ? srm.getDosage() : "");
@@ -131,13 +182,12 @@ public class AdminSelfReportedMedicationService {
         return dto;
     }
 
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public void markTransferred(JwtClaims claims, Long workOrderId, Long id, Long planItemId) {
+        helpOrderMapper.lockOrder(resolveTenantId(claims), workOrderId);
         WorkOrderAccess access = requireWorkOrderAccess(claims, workOrderId);
+        SelfReportScreening.requireCompleted(access.order());
         SelfReportedMedication srm = requireForWorkOrder(access, id);
-        if (!"ACTIVE".equals(srm.getStatus()) && !"PENDING".equals(srm.getStatus())) {
-            throw new BusinessException(400, "SELF_REPORT_NOT_TRANSFERABLE");
-        }
         MedicationPlanItem planItem = medicationPlanItemMapper.selectById(access.tenantId(), planItemId);
         MedicationPlan plan = planItem == null ? null : medicationPlanMapper.selectById(access.tenantId(), planItem.getPlanId());
         if (plan == null) {
@@ -146,14 +196,77 @@ public class AdminSelfReportedMedicationService {
         if (!Objects.equals(plan.getPatientId(), srm.getPatientId())) {
             throw new BusinessException(ErrorCode.HELP_ORDER_PERMISSION_DENIED.getCode(), ErrorCode.HELP_ORDER_PERMISSION_DENIED.getMessage());
         }
-        LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
-        srm.setStatus("TRANSFERRED");
-        srm.setTransferredPlanItemId(planItemId);
-        srm.setUpdater(claims.getSubject());
-        srm.setUpdateTime(now);
-        selfReportedMedicationMapper.update(srm);
-        addWorkOrderEvent(access.tenantId(), access.order(), "PHARMACIST_REPLY",
-                "PHARMACIST", access.pharmacistId(), "已将自报药物转入正式用药计划：" + srm.getDrugName(), now);
+        if (!"ACTIVE".equals(plan.getStatus()) || !"TRANSFERRED".equals(srm.getStatus())
+                || !id.equals(planItem.getSourceSelfReportedMedicationId())
+                || !planItemId.equals(srm.getTransferredPlanItemId())
+                || !sameDrug(srm, planItem)) {
+            throw new BusinessException(400, "SELF_REPORT_TRANSFER_MISMATCH");
+        }
+    }
+
+    private boolean sameDrug(SelfReportedMedication source, MedicationPlanItem item) {
+        return StringUtils.hasText(source.getDrugName()) && source.getDrugName().trim().equals(item.getDrugName());
+    }
+
+    private void requireTransferable(WorkOrderAccess access, SelfReportedMedication source) {
+        if (!"NEW_MEDICATION_REVIEW".equals(access.order().getCategory())
+                || (!"ACTIVE".equals(source.getStatus()) && !"PENDING".equals(source.getStatus()))
+                || source.getTransferredPlanItemId() != null) {
+            throw new BusinessException(400, "自报来源已失效，请刷新并重新选择");
+        }
+        if ("PENDING".equals(source.getStatus())) ensureReviewIsOpen(access.order());
+    }
+
+    record Transfer(HelpOrder order, SelfReportedMedication source, MedicationPlanItem item) {}
+
+    List<Transfer> validateSources(JwtClaims claims, MedicationPlan plan, List<MedicationPlanItem> items, boolean lock) {
+        Long tenant = resolveTenantId(claims);
+        var targets = new TreeMap<Long, MedicationPlanItem>();
+        var orders = new TreeSet<Long>();
+        for (MedicationPlanItem item : items) {
+            Long id = item.getSourceSelfReportedMedicationId();
+            if (id == null) continue;
+            SelfReportedMedication source = requireById(tenant, id);
+            if (!plan.getPatientId().equals(source.getPatientId()) || source.getWorkOrderId() == null
+                    || targets.put(id, item) != null) {
+                throw new BusinessException(400, "自报来源重复或与患者不匹配");
+            }
+            orders.add(source.getWorkOrderId());
+        }
+        if (lock) orders.forEach(id -> helpOrderMapper.lockOrder(tenant, id));
+        var accessByOrder = new TreeMap<Long, WorkOrderAccess>();
+        for (Long orderId : orders) {
+            WorkOrderAccess access = requireWorkOrderAccess(claims, orderId);
+            SelfReportScreening.requireCompleted(access.order());
+            accessByOrder.put(orderId, access);
+        }
+        return targets.entrySet().stream().map(entry -> {
+            Long id = entry.getKey();
+            SelfReportedMedication source = lock ? selfReportedMedicationMapper.lockSource(tenant, id) : requireById(tenant, id);
+            WorkOrderAccess access = source == null || source.getWorkOrderId() == null ? null : accessByOrder.get(source.getWorkOrderId());
+            if (access == null || !plan.getPatientId().equals(access.order().getPatientId())
+                    || !plan.getPatientId().equals(source.getPatientId()) || !sameDrug(source, entry.getValue())) {
+                throw new BusinessException(400, "自报来源与计划项不匹配，请刷新并重新选择");
+            }
+            requireTransferable(access, source);
+            return new Transfer(access.order(), source, entry.getValue());
+        }).toList();
+    }
+
+    void completeTransfer(Transfer transfer, JwtClaims claims, Long pharmacistId, LocalDateTime now) {
+        SelfReportedMedication source = transfer.source();
+        MedicationPlanItem item = transfer.item();
+        source.setTransferredPlanItemId(item.getId());
+        source.setUpdater(claims.getSubject());
+        source.setUpdateTime(now);
+        if (selfReportedMedicationMapper.transfer(source) != 1) {
+            throw new BusinessException(400, "自报来源状态已变更，请刷新后重试");
+        }
+        String change = Objects.equals(source.getDosage(), item.getDosage()) ? ""
+                : "，已确认剂量：" + Objects.toString(source.getDosage(), "未填写") + " → " + item.getDosage();
+        addWorkOrderEvent(resolveTenantId(claims), transfer.order(), "PHARMACIST_REPLY", "PHARMACIST", pharmacistId,
+                "已将自报药物转入正式用药计划：" + source.getDrugName() + "（自报 #" + source.getId()
+                        + "，计划项 #" + item.getId() + "）" + change, now);
     }
 
     private Long resolveTenantId(JwtClaims claims) {
@@ -177,6 +290,12 @@ public class AdminSelfReportedMedicationService {
         }
         ensurePharmacistCanHandle(pharmacist.getId(), order);
         return new WorkOrderAccess(tenantId, pharmacist.getId(), order);
+    }
+
+    private void ensureReviewIsOpen(HelpOrder order) {
+        if (!"SUBMITTED".equals(order.getStatus()) && !"PHARMACIST_IN_PROGRESS".equals(order.getStatus())) {
+            throw new BusinessException(ErrorCode.HELP_ORDER_STATUS_CONFLICT.getCode(), ErrorCode.HELP_ORDER_STATUS_CONFLICT.getMessage());
+        }
     }
 
     private SelfReportedMedication requireForWorkOrder(WorkOrderAccess access, Long id) {
@@ -222,7 +341,9 @@ public class AdminSelfReportedMedicationService {
         event.setUpdateTime(now);
         event.setDeleted(false);
         event.setTenantId(tenantId);
-        helpOrderEventMapper.insert(event);
+        if (helpOrderEventMapper.insert(event) != 1) {
+            throw new BusinessException(400, "工单事件写入失败");
+        }
     }
 
     private record WorkOrderAccess(Long tenantId, Long pharmacistId, HelpOrder order) {
@@ -230,6 +351,7 @@ public class AdminSelfReportedMedicationService {
 
     private SelfReportedMedicationDTO toDto(SelfReportedMedication srm) {
         SelfReportedMedicationDTO dto = new SelfReportedMedicationDTO();
+        dto.setCareOperator(careOperations.latest("SELF_MEDICATION", srm.getId()));
         dto.setId(srm.getId());
         dto.setPatientId(srm.getPatientId());
         dto.setDrugName(srm.getDrugName());

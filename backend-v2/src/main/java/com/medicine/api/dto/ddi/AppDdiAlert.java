@@ -1,6 +1,14 @@
 package com.medicine.api.dto.ddi;
 
 public class AppDdiAlert {
+    private String ruleCode;
+    public String getRuleCode() { return ruleCode; }
+    public void setRuleCode(String ruleCode) { this.ruleCode = ruleCode; }
+
+    private java.util.Set<String> sources;
+    public java.util.Set<String> getSources() { return sources; }
+    public void setSources(java.util.Set<String> sources) { this.sources = sources; }
+
 
     private String type;
     private String severity;

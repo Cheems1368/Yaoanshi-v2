@@ -58,6 +58,7 @@ public class AdminNotificationRealtimeService {
         String message;
         try {
             message = objectMapper.writeValueAsString(Map.of(
+                    "notificationId", log.getId(),
                     "businessType", safe(log.getBusinessType()),
                     "businessId", log.getBusinessId(),
                     "targetType", safe(log.getTargetType()),

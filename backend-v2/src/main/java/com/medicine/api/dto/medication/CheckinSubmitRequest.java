@@ -2,6 +2,9 @@ package com.medicine.api.dto.medication;
 
 public class CheckinSubmitRequest {
 
+    private String clientRequestId;
+    private Long expectedLastEffectiveCheckinId;
+
     private Long doseTaskId;
     private String result;
     private String actualTakenAt;
@@ -47,4 +50,9 @@ public class CheckinSubmitRequest {
     public void setSkipReason(String skipReason) {
         this.skipReason = skipReason;
     }
+
+    public String getClientRequestId() { return clientRequestId; }
+    public void setClientRequestId(String value) { clientRequestId = value; }
+    public Long getExpectedLastEffectiveCheckinId() { return expectedLastEffectiveCheckinId; }
+    public void setExpectedLastEffectiveCheckinId(Long value) { expectedLastEffectiveCheckinId = value; }
 }

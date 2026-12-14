@@ -14,7 +14,9 @@ public class NotificationDispatchService {
 
     private static final Set<String> ADMIN_REALTIME_BUSINESS_TYPES = Set.of(
             "HELP_ORDER_SUBMITTED",
+            "NEW_MEDICATION_REVIEW",
             "HELP_ORDER_PATIENT_REPLY",
+            "HELP_ORDER_DOCTOR_DECISION",
             "HELP_ORDER_ESCALATED",
             "HELP_ORDER_REPLY",
             "HELP_ORDER_CLOSED"
@@ -27,7 +29,8 @@ public class NotificationDispatchService {
             "HELP_ORDER_REJECTED",
             "HELP_ORDER_CLOSED",
             "SELF_MEDICATION_ACKNOWLEDGED",
-            "SELF_MEDICATION_REJECTED"
+            "SELF_MEDICATION_REJECTED",
+            "MEDICATION_STATE_CHANGED"
     );
 
     private final NotificationLogMapper notificationLogMapper;
@@ -45,6 +48,18 @@ public class NotificationDispatchService {
         this.adminRealtimeService = adminRealtimeService;
         this.appRealtimeService = appRealtimeService;
         this.objectMapper = objectMapper;
+    }
+
+    public record NewReview(Long tenantId, Long pharmacistId, Long orderId, String orderNo,
+                            Long patientId, int drugCount, LocalDateTime now) {}
+
+    @org.springframework.transaction.event.TransactionalEventListener
+    @org.springframework.transaction.annotation.Transactional(
+            propagation = org.springframework.transaction.annotation.Propagation.REQUIRES_NEW)
+    public void notifyReview(NewReview review) {
+        createAndDispatch(review.tenantId(), "app-self-report", "PHARMACIST", review.pharmacistId(),
+                "NEW_MEDICATION_REVIEW", review.orderId(), Map.of("orderNo", review.orderNo(),
+                        "patientId", review.patientId(), "drugCount", review.drugCount()), review.now());
     }
 
     public NotificationLog createAndDispatch(
@@ -81,7 +96,7 @@ public class NotificationDispatchService {
                 : DispatchResult.sent();
         // Patient WS dispatch failure degrades to SENT: the notification is persisted
         // and the patient client will pick it up via polling fallback.
-        if (!result.success() && "PATIENT".equals(log.getTargetType())) {
+        if (!result.success() && ("PATIENT".equals(log.getTargetType()) || "APP_ACCOUNT".equals(log.getTargetType()))) {
             result = DispatchResult.sent();
             log.setChannel("IN_APP");
         }
@@ -99,14 +114,14 @@ public class NotificationDispatchService {
                 && ADMIN_REALTIME_BUSINESS_TYPES.contains(businessType)) {
             return "WEBSOCKET";
         }
-        if ("PATIENT".equals(targetType) && APP_REALTIME_BUSINESS_TYPES.contains(businessType)) {
+        if ("APP_ACCOUNT".equals(targetType) || ("PATIENT".equals(targetType) && APP_REALTIME_BUSINESS_TYPES.contains(businessType))) {
             return "WEBSOCKET";
         }
         return "IN_APP";
     }
 
     private DispatchResult dispatchRealtime(NotificationLog log) {
-        if ("PATIENT".equals(log.getTargetType())) {
+        if ("PATIENT".equals(log.getTargetType()) || "APP_ACCOUNT".equals(log.getTargetType())) {
             return appRealtimeService.dispatch(log);
         }
         return adminRealtimeService.dispatch(log);

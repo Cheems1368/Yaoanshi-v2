@@ -25,6 +25,13 @@ import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
 import java.time.LocalDate;
+import java.time.LocalTime;
+import java.util.Objects;
+import java.util.UUID;
+import java.util.HashSet;
+import org.springframework.transaction.annotation.Transactional;
+import com.medicine.domain.medication.MedicationTaskFactory;
+import com.medicine.api.dto.medication.MedicationReminderWindowDTO;
 import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
@@ -34,6 +41,9 @@ import java.util.Set;
 
 @Service
 public class AppMedicationService {
+
+    private final CareOperationService careOperations;
+    private final org.springframework.context.ApplicationEventPublisher events;
 
     private static final long DEFAULT_TENANT_ID = 1L;
     private static final long FAMILY_REMINDER_DELAY_MINUTES = 30L;
@@ -49,6 +59,8 @@ public class AppMedicationService {
     private final ObjectMapper objectMapper;
 
     public AppMedicationService(
+            CareOperationService careOperations,
+            org.springframework.context.ApplicationEventPublisher events,
             MedicationPlanMapper medicationPlanMapper,
             MedicationPlanItemMapper medicationPlanItemMapper,
             MedicationPlanEventMapper medicationPlanEventMapper,
@@ -58,6 +70,8 @@ public class AppMedicationService {
             AppPatientService appPatientService,
             ObjectMapper objectMapper
     ) {
+        this.careOperations = careOperations;
+        this.events = events;
         this.medicationPlanMapper = medicationPlanMapper;
         this.medicationPlanItemMapper = medicationPlanItemMapper;
         this.medicationPlanEventMapper = medicationPlanEventMapper;
@@ -79,7 +93,7 @@ public class AppMedicationService {
 
     public List<DoseTaskDTO> getTodayDoseTasks(String subject, String date) {
         AppPatientService.AccessContext context = appPatientService.requireAccessContext(subject);
-        LocalDate taskDate = StringUtils.hasText(date) ? LocalDate.parse(date) : LocalDate.now();
+        LocalDate taskDate = StringUtils.hasText(date) ? LocalDate.parse(date) : LocalDate.now(MedicationTaskFactory.PLAN_ZONE);
         int familyBindingCount = patientFamilyBindingMapper.countActiveByPatientId(DEFAULT_TENANT_ID, context.patient().getId());
         LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
         return medicationDoseTaskMapper.selectTodayByPatientId(DEFAULT_TENANT_ID, context.patient().getId(), taskDate)
@@ -90,8 +104,8 @@ public class AppMedicationService {
 
     public PageResult<CheckinRecordDTO> getCheckins(String subject, String dateFrom, String dateTo, int pageNo, int pageSize) {
         AppPatientService.AccessContext context = appPatientService.requireAccessContext(subject);
-        LocalDate from = StringUtils.hasText(dateFrom) ? LocalDate.parse(dateFrom) : LocalDate.now().minusDays(30);
-        LocalDate to = StringUtils.hasText(dateTo) ? LocalDate.parse(dateTo) : LocalDate.now();
+        LocalDate from = StringUtils.hasText(dateFrom) ? LocalDate.parse(dateFrom) : LocalDate.now(MedicationTaskFactory.PLAN_ZONE).minusDays(30);
+        LocalDate to = StringUtils.hasText(dateTo) ? LocalDate.parse(dateTo) : LocalDate.now(MedicationTaskFactory.PLAN_ZONE);
         List<CheckinRecordDTO> rows = medicationCheckinRecordMapper
                 .selectByPatientIdAndDateRange(DEFAULT_TENANT_ID, context.patient().getId(), from, to)
                 .stream()
@@ -105,13 +119,18 @@ public class AppMedicationService {
         return new PageResult<>(normalizedPageNo, normalizedPageSize, rows.size(), pageList);
     }
 
+    @Transactional
     public CheckinRecordDTO submitCheckin(String subject, CheckinSubmitRequest request) {
         AppPatientService.AccessContext context = appPatientService.requireAccessContext(subject);
+        MedicationCheckinRecord repeated = repeatedRequest(context, request, request.getDoseTaskId(), null);
+        if (repeated != null) return toCheckinDto(repeated);
         MedicationDoseTask task = requireDoseTask(context.patient().getId(), request.getDoseTaskId());
+        checkClientRequest(context, task, request);
         LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
         medicationCheckinRecordMapper.markIneffectiveByDoseTaskId(DEFAULT_TENANT_ID, task.getId(), "app-checkin", now);
 
         MedicationCheckinRecord record = new MedicationCheckinRecord();
+        record.setClientRequestId(blankToNull(request.getClientRequestId()));
         record.setDoseTaskId(task.getId());
         record.setPatientId(context.patient().getId());
         record.setOperatorType(context.operatorType());
@@ -125,6 +144,7 @@ public class AppMedicationService {
         record.setIsEffective(true);
         applyAudit(record, "app-checkin", now);
         medicationCheckinRecordMapper.insert(record);
+        careOperations.record(context, "CHECKIN", record.getId());
 
         task.setStatus(toTaskStatus(record.getResult()));
         task.setNotificationStatus("ACKED");
@@ -132,16 +152,21 @@ public class AppMedicationService {
         task.setUpdater("app-checkin");
         task.setUpdateTime(now);
         medicationDoseTaskMapper.updateStatus(task);
+        events.publishEvent(new com.medicine.service.notification.CareMedicationChanged(context.patient().getId(), task.getId()));
         return toCheckinDto(record);
     }
 
+    @Transactional
     public CheckinRecordDTO correctCheckin(String subject, Long checkinId, CheckinCorrectRequest request) {
         AppPatientService.AccessContext context = appPatientService.requireAccessContext(subject);
+        MedicationCheckinRecord repeated = repeatedRequest(context, request, null, checkinId);
+        if (repeated != null) return toCheckinDto(repeated);
         MedicationCheckinRecord original = medicationCheckinRecordMapper.selectById(DEFAULT_TENANT_ID, checkinId);
         if (original == null || !context.patient().getId().equals(original.getPatientId())) {
             throw new BusinessException(ErrorCode.CHECKIN_RECORD_NOT_FOUND.getCode(), ErrorCode.CHECKIN_RECORD_NOT_FOUND.getMessage());
         }
         MedicationDoseTask task = requireDoseTask(context.patient().getId(), original.getDoseTaskId());
+        checkClientRequest(context, task, request);
         if (task.getLockedAfter() != null && task.getLockedAfter().isBefore(LocalDateTime.now(ZoneOffset.UTC))) {
             throw new BusinessException(
                     ErrorCode.DOSE_TASK_EDIT_WINDOW_EXPIRED.getCode(),
@@ -153,6 +178,7 @@ public class AppMedicationService {
         medicationCheckinRecordMapper.markIneffectiveByDoseTaskId(DEFAULT_TENANT_ID, task.getId(), "app-checkin-correct", now);
 
         MedicationCheckinRecord correction = new MedicationCheckinRecord();
+        correction.setClientRequestId(blankToNull(request.getClientRequestId()));
         correction.setDoseTaskId(task.getId());
         correction.setPatientId(context.patient().getId());
         correction.setOperatorType(context.operatorType());
@@ -166,6 +192,7 @@ public class AppMedicationService {
         correction.setIsEffective(true);
         applyAudit(correction, "app-checkin-correct", now);
         medicationCheckinRecordMapper.insert(correction);
+        careOperations.record(context, "CHECKIN", correction.getId());
 
         task.setStatus(toTaskStatus(correction.getResult()));
         task.setNotificationStatus("ACKED");
@@ -173,11 +200,88 @@ public class AppMedicationService {
         task.setUpdater("app-checkin-correct");
         task.setUpdateTime(now);
         medicationDoseTaskMapper.updateStatus(task);
+        events.publishEvent(new com.medicine.service.notification.CareMedicationChanged(context.patient().getId(), task.getId()));
         return toCheckinDto(correction);
     }
 
+
+    private MedicationCheckinRecord repeatedRequest(AppPatientService.AccessContext context,
+            CheckinSubmitRequest request, Long taskId, Long correctedRecordId) {
+        String requestId = blankToNull(request.getClientRequestId());
+        if (requestId == null) return null;
+        try {
+            if (!UUID.fromString(requestId).toString().equalsIgnoreCase(requestId)) throw new IllegalArgumentException();
+        }
+        catch (IllegalArgumentException e) { throw new BusinessException(400, "BAD_REQUEST"); }
+        MedicationCheckinRecord prior = medicationCheckinRecordMapper.selectByClientRequestId(
+                DEFAULT_TENANT_ID, context.appAccount().getId(), requestId);
+        if (prior != null) {
+            if (!Objects.equals(prior.getPatientId(), context.patient().getId())
+                    || (taskId != null && !Objects.equals(prior.getDoseTaskId(), taskId))
+                    || !Objects.equals(prior.getSupersedesRecordId(), correctedRecordId)
+                    || !Objects.equals(prior.getResult(), normalizeResult(request.getResult()))
+                    || !Objects.equals(prior.getActualTakenAt(), parseDateTime(request.getActualTakenAt()))
+                    || !Objects.equals(prior.getNote(), blankToNull(request.getNote()))
+                    || !Objects.equals(prior.getSkipReason(), blankToNull(request.getSkipReason()))) {
+                throw new BusinessException(409, "CHECKIN_REQUEST_ID_REUSED");
+            }
+            return prior;
+        }
+        return null;
+    }
+
+    private void checkClientRequest(AppPatientService.AccessContext context,
+            MedicationDoseTask task, CheckinSubmitRequest request) {
+        if (!StringUtils.hasText(request.getClientRequestId())) return;
+        MedicationPlan current = medicationPlanMapper.selectActiveByPatientId(DEFAULT_TENANT_ID, context.patient().getId());
+        if (current == null || !Objects.equals(current.getId(), task.getPlanId()) || "CANCELLED".equals(task.getStatus())) {
+            throw new BusinessException(409, "DOSE_TASK_CANCELLED");
+        }
+        if (!Objects.equals(task.getLastEffectiveCheckinId(), request.getExpectedLastEffectiveCheckinId())) {
+            throw new BusinessException(409, "CHECKIN_SYNC_CONFLICT");
+        }
+    }
+
+    @Transactional
+    public MedicationReminderWindowDTO getReminderWindow(String subject) {
+        AppPatientService.AccessContext context = appPatientService.requireAccessContext(subject);
+        LocalDate start = LocalDate.now(MedicationTaskFactory.PLAN_ZONE);
+        LocalDate end = start.plusDays(6);
+        MedicationPlan active = medicationPlanMapper.selectActiveByPatientId(DEFAULT_TENANT_ID, context.patient().getId());
+        if (active == null) return new MedicationReminderWindowDTO(context.patient().getId(), null, null,
+                start.toString(), end.toString(), List.of());
+        MedicationPlan plan = medicationPlanMapper.selectByIdForUpdate(DEFAULT_TENANT_ID, active.getId());
+        if (plan == null || !"ACTIVE".equals(plan.getStatus())) {
+            return new MedicationReminderWindowDTO(context.patient().getId(), null, null,
+                    start.toString(), end.toString(), List.of());
+        }
+        LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
+        LocalDate from = plan.getEffectiveFrom().atOffset(ZoneOffset.UTC).atZoneSameInstant(MedicationTaskFactory.PLAN_ZONE).toLocalDate();
+        LocalDate to = plan.getEffectiveTo() == null ? end : plan.getEffectiveTo().atOffset(ZoneOffset.UTC)
+                .atZoneSameInstant(MedicationTaskFactory.PLAN_ZONE).toLocalDate();
+        Set<String> existing = new HashSet<>();
+        medicationDoseTaskMapper.selectByPlanIdAndDateRange(DEFAULT_TENANT_ID, plan.getId(), start, end)
+                .forEach(t -> existing.add(t.getPlanItemId() + ":" + t.getScheduledAt()));
+        for (var item : medicationPlanItemMapper.selectByPlanId(DEFAULT_TENANT_ID, plan.getId())) {
+            for (LocalDate day = start; !day.isAfter(end); day = day.plusDays(1)) {
+                if (day.isBefore(from) || day.isAfter(to)) continue;
+                for (String point : parseTimePoints(item.getTimePointsJson())) {
+                    MedicationDoseTask task = MedicationTaskFactory.create(plan, item, day, LocalTime.parse(point), now, "app-reminder-window");
+                    if (task.getScheduledAt().isBefore(plan.getEffectiveFrom())
+                            || (plan.getEffectiveTo() != null && task.getScheduledAt().isAfter(plan.getEffectiveTo()))) continue;
+                    if (existing.add(task.getPlanItemId() + ":" + task.getScheduledAt())) medicationDoseTaskMapper.insert(task);
+                }
+            }
+        }
+        int family = patientFamilyBindingMapper.countActiveByPatientId(DEFAULT_TENANT_ID, context.patient().getId());
+        var tasks = medicationDoseTaskMapper.selectByPlanIdAndDateRange(DEFAULT_TENANT_ID, plan.getId(), start, end)
+                .stream().map(t -> toDoseTaskDto(t, family, now)).toList();
+        return new MedicationReminderWindowDTO(context.patient().getId(), plan.getId(), plan.getVersionNo(),
+                start.toString(), end.toString(), tasks);
+    }
+
     private MedicationDoseTask requireDoseTask(Long patientId, Long doseTaskId) {
-        MedicationDoseTask task = medicationDoseTaskMapper.selectById(DEFAULT_TENANT_ID, doseTaskId);
+        MedicationDoseTask task = medicationDoseTaskMapper.selectByIdForUpdate(DEFAULT_TENANT_ID, doseTaskId);
         if (task == null || !patientId.equals(task.getPatientId())) {
             throw new BusinessException(ErrorCode.DOSE_TASK_NOT_FOUND.getCode(), ErrorCode.DOSE_TASK_NOT_FOUND.getMessage());
         }
@@ -283,6 +387,7 @@ public class AppMedicationService {
 
     private CheckinRecordDTO toCheckinDto(MedicationCheckinRecord record) {
         CheckinRecordDTO dto = new CheckinRecordDTO();
+        dto.setCareOperator(careOperations.latest("CHECKIN", record.getId()));
         dto.setId(record.getId());
         dto.setDoseTaskId(record.getDoseTaskId());
         dto.setPatientId(record.getPatientId());
@@ -330,7 +435,7 @@ public class AppMedicationService {
         if (!StringUtils.hasText(value)) {
             return null;
         }
-        return OffsetDateTime.parse(value).withOffsetSameInstant(ZoneOffset.UTC).toLocalDateTime();
+        return OffsetDateTime.parse(value).withOffsetSameInstant(ZoneOffset.UTC).toLocalDateTime().withNano(0);
     }
 
     private String formatDateTime(LocalDateTime value) {

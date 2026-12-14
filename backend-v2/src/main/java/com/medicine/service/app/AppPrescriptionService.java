@@ -16,8 +16,7 @@ import com.medicine.domain.prescription.PrescriptionAttachment;
 import com.medicine.domain.prescription.PrescriptionItem;
 import com.medicine.domain.prescription.PrescriptionOcrRecord;
 import com.medicine.repository.file.FileAssetMapper;
-import com.medicine.repository.identity.AppAccountMapper;
-import com.medicine.repository.identity.PatientMapper;
+import com.medicine.service.auth.AppPatientService;
 import com.medicine.repository.prescription.PrescriptionAttachmentMapper;
 import com.medicine.repository.prescription.PrescriptionItemMapper;
 import com.medicine.repository.prescription.PrescriptionMapper;
@@ -40,14 +39,15 @@ import java.util.Set;
 @Service
 public class AppPrescriptionService {
 
+    private final CareOperationService careOperations;
+
     private static final Logger log = LoggerFactory.getLogger(AppPrescriptionService.class);
 
     private static final long DEFAULT_TENANT_ID = 1L;
     private static final long MAX_SIZE_BYTES = 10L * 1024L * 1024L;
     private static final Set<String> ALLOWED_CONTENT_TYPES = Set.of("image/jpeg", "image/png", "image/webp");
 
-    private final AppAccountMapper appAccountMapper;
-    private final PatientMapper patientMapper;
+    private final AppPatientService appPatientService;
     private final FileAssetMapper fileAssetMapper;
     private final PrescriptionMapper prescriptionMapper;
     private final PrescriptionAttachmentMapper prescriptionAttachmentMapper;
@@ -59,8 +59,8 @@ public class AppPrescriptionService {
     private final ObjectMapper objectMapper;
 
     public AppPrescriptionService(
-            AppAccountMapper appAccountMapper,
-            PatientMapper patientMapper,
+            CareOperationService careOperations,
+            AppPatientService appPatientService,
             FileAssetMapper fileAssetMapper,
             PrescriptionMapper prescriptionMapper,
             PrescriptionAttachmentMapper prescriptionAttachmentMapper,
@@ -71,8 +71,8 @@ public class AppPrescriptionService {
             OcrService ocrService,
             ObjectMapper objectMapper
     ) {
-        this.appAccountMapper = appAccountMapper;
-        this.patientMapper = patientMapper;
+        this.careOperations = careOperations;
+        this.appPatientService = appPatientService;
         this.fileAssetMapper = fileAssetMapper;
         this.prescriptionMapper = prescriptionMapper;
         this.prescriptionAttachmentMapper = prescriptionAttachmentMapper;
@@ -85,7 +85,7 @@ public class AppPrescriptionService {
     }
 
     public PageResult<PrescriptionDTO> getPrescriptions(String subject, String status, int pageNo, int pageSize) {
-        Patient patient = requireBoundPatient(subject);
+        Patient patient = appPatientService.requireAccessContext(subject).patient();
         int normalizedPageNo = Math.max(pageNo, 1);
         int normalizedPageSize = Math.min(Math.max(pageSize, 1), 50);
         int offset = (normalizedPageNo - 1) * normalizedPageSize;
@@ -99,6 +99,7 @@ public class AppPrescriptionService {
         return new PageResult<>(normalizedPageNo, normalizedPageSize, total, list);
     }
 
+    @org.springframework.transaction.annotation.Transactional
     public PrescriptionDTO registerUpload(String subject, PrescriptionUploadRequest request) {
         if (request == null || !StringUtils.hasText(request.getObjectKey()) || !StringUtils.hasText(request.getOriginalFilename())
                 || !StringUtils.hasText(request.getContentType()) || request.getSizeBytes() == null || request.getSizeBytes() <= 0) {
@@ -112,8 +113,9 @@ public class AppPrescriptionService {
             throw new BusinessException(ErrorCode.FILE_UPLOAD_TOO_LARGE.getCode(), ErrorCode.FILE_UPLOAD_TOO_LARGE.getMessage());
         }
 
-        AppAccount account = requireAccount(subject);
-        Patient patient = requireBoundPatient(account);
+        AppPatientService.AccessContext context = appPatientService.requireAccessContext(subject);
+        AppAccount account = context.appAccount();
+        Patient patient = context.patient();
 
         LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
         FileAsset fileAsset = new FileAsset();
@@ -139,10 +141,11 @@ public class AppPrescriptionService {
         prescription.setStatus("UPLOADED");
         prescription.setOcrConfidence(BigDecimal.ZERO);
         prescription.setUploadedFileAssetId(fileAsset.getId());
-        prescription.setSubmittedByType("PATIENT");
+        prescription.setSubmittedByType(context.operatorType());
         prescription.setSubmittedById(account.getId());
         applyAudit(prescription, now, "app-prescription");
         prescriptionMapper.insert(prescription);
+        careOperations.record(context, "PRESCRIPTION", prescription.getId());
 
         PrescriptionAttachment attachment = new PrescriptionAttachment();
         attachment.setPrescriptionId(prescription.getId());
@@ -154,8 +157,9 @@ public class AppPrescriptionService {
         OcrService.OcrResult ocrResult = performOcrFromStoredObject(fileAsset);
         PrescriptionOcrRecord ocrRecord = new PrescriptionOcrRecord();
         ocrRecord.setPrescriptionId(prescription.getId());
+        ocrRecord.setProvider("RAPIDOCR_LOCAL");
+        ocrRecord.setExtractedText(ocrResult.getExtractedText());
         if (ocrResult.isSuccess()) {
-            ocrRecord.setProvider("DEEPSEEK_OCR");
             ocrRecord.setConfidence(ocrResult.getConfidence());
             boolean highConfidence = ocrResult.getConfidence().compareTo(new BigDecimal("0.80")) >= 0 && !ocrResult.getItems().isEmpty();
             ocrRecord.setStatus(highConfidence
@@ -163,7 +167,10 @@ public class AppPrescriptionService {
             ocrRecord.setResponsePayloadJson(ocrResult.getResponseJson());
             ocrRecord.setExtractedText(ocrResult.getExtractedText());
             ocrRecord.setStructuredItemsJson(writeStructuredItems(ocrResult.getItems()));
-            ocrRecord.setManualFallbackUsed(false);
+            ocrRecord.setManualFallbackUsed(!highConfidence);
+            if (!highConfidence) {
+                ocrRecord.setFailureReason("OCR_STRUCTURED_LOW_CONFIDENCE");
+            }
             if (highConfidence) {
                 writeOcrDraftItems(prescription.getId(), ocrResult.getItems(), now);
                 prescription.setStatus("OCR_DONE");
@@ -173,7 +180,6 @@ public class AppPrescriptionService {
                 prescriptionMapper.updateOcrResult(prescription);
             }
         } else {
-            ocrRecord.setProvider("MANUAL_REVIEW_REQUIRED");
             ocrRecord.setConfidence(BigDecimal.ZERO);
             ocrRecord.setStatus("LOW_CONFIDENCE");
             ocrRecord.setFailureReason(ocrResult.getFailureReason());
@@ -249,28 +255,9 @@ public class AppPrescriptionService {
         }
     }
 
-    private AppAccount requireAccount(String subject) {
-        AppAccount account = appAccountMapper.selectActiveByMobile(DEFAULT_TENANT_ID, subject);
-        if (account == null) {
-            throw new BusinessException(401, "UNAUTHORIZED");
-        }
-        return account;
-    }
-
-    private Patient requireBoundPatient(String subject) {
-        return requireBoundPatient(requireAccount(subject));
-    }
-
-    private Patient requireBoundPatient(AppAccount account) {
-        Patient patient = patientMapper.selectByAppAccountId(DEFAULT_TENANT_ID, account.getId());
-        if (patient == null) {
-            throw new BusinessException(400, "PATIENT_NOT_BOUND");
-        }
-        return patient;
-    }
-
     private PrescriptionDTO toSummaryDto(Prescription prescription) {
         PrescriptionDTO dto = new PrescriptionDTO();
+        dto.setCareOperator(careOperations.latest("PRESCRIPTION", prescription.getId()));
         dto.setId(prescription.getId());
         dto.setPatientId(prescription.getPatientId());
         dto.setPatientName(prescription.getPatientName());

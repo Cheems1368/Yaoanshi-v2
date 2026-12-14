@@ -18,6 +18,10 @@ import com.medicine.domain.identity.AppAccount;
 import com.medicine.domain.identity.DoctorProfile;
 import com.medicine.domain.identity.Patient;
 import com.medicine.domain.identity.PharmacistProfile;
+import com.medicine.domain.medication.MedicationPlan;
+import com.medicine.repository.medication.MedicationPlanMapper;
+import com.medicine.repository.medication.MedicationPlanItemMapper;
+import com.medicine.repository.medication.SelfReportedMedicationMapper;
 import com.medicine.repository.file.FileAssetMapper;
 import com.medicine.repository.helporder.HelpOrderEventAttachmentMapper;
 import com.medicine.repository.helporder.HelpOrderEventMapper;
@@ -27,11 +31,15 @@ import com.medicine.repository.identity.DoctorProfileMapper;
 import com.medicine.repository.identity.PatientMapper;
 import com.medicine.repository.identity.PharmacistProfileMapper;
 import com.medicine.service.auth.JwtClaims;
+import com.medicine.service.app.SelfReportScreening;
 import com.medicine.service.auth.ProfessionalIdentityService;
 import com.medicine.service.helporder.HelpOrderVoiceTranscriptionService;
 import com.medicine.service.notification.NotificationDispatchService;
 import com.medicine.service.storage.S3CompatibleObjectStorage;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Transactional;
+import com.medicine.service.app.CareOperationService;
 import org.springframework.util.StringUtils;
 
 import java.time.Duration;
@@ -44,6 +52,8 @@ import java.util.Objects;
 
 @Service
 public class AdminHelpOrderService {
+
+    private final CareOperationService careOperations;
 
     private static final Duration HELP_ORDER_DOWNLOAD_TTL = Duration.ofMinutes(15);
 
@@ -60,8 +70,13 @@ public class AdminHelpOrderService {
     private final AppAccountMapper appAccountMapper;
     private final ObjectMapper objectMapper;
     private final HelpOrderVoiceTranscriptionService voiceTranscriptionService;
+    private final MedicationPlanMapper medicationPlanMapper;
+    private final MedicationPlanItemMapper medicationPlanItemMapper;
+    private final SelfReportedMedicationMapper selfReportedMedicationMapper;
+    private final SelfReportScreening screening;
 
     public AdminHelpOrderService(
+            CareOperationService careOperations,
             HelpOrderMapper helpOrderMapper,
             HelpOrderEventMapper helpOrderEventMapper,
             HelpOrderEventAttachmentMapper helpOrderEventAttachmentMapper,
@@ -74,8 +89,13 @@ public class AdminHelpOrderService {
             PatientMapper patientMapper,
             AppAccountMapper appAccountMapper,
             ObjectMapper objectMapper,
-            HelpOrderVoiceTranscriptionService voiceTranscriptionService
+            HelpOrderVoiceTranscriptionService voiceTranscriptionService,
+            MedicationPlanMapper medicationPlanMapper,
+            MedicationPlanItemMapper medicationPlanItemMapper,
+            SelfReportedMedicationMapper selfReportedMedicationMapper,
+            SelfReportScreening screening
     ) {
+        this.careOperations = careOperations;
         this.helpOrderMapper = helpOrderMapper;
         this.helpOrderEventMapper = helpOrderEventMapper;
         this.helpOrderEventAttachmentMapper = helpOrderEventAttachmentMapper;
@@ -89,6 +109,10 @@ public class AdminHelpOrderService {
         this.appAccountMapper = appAccountMapper;
         this.objectMapper = objectMapper;
         this.voiceTranscriptionService = voiceTranscriptionService;
+        this.medicationPlanMapper = medicationPlanMapper;
+        this.medicationPlanItemMapper = medicationPlanItemMapper;
+        this.selfReportedMedicationMapper = selfReportedMedicationMapper;
+        this.screening = screening;
     }
 
     public PageResult<HelpOrderDTO> list(JwtClaims claims, String status, int pageNo, int pageSize) {
@@ -118,8 +142,19 @@ public class AdminHelpOrderService {
         return toDto(claims.getTenantId(), order, true);
     }
 
+    public boolean canView(JwtClaims claims, Long id) {
+        try {
+            assertVisible(resolveScope(claims), requireOrder(claims.getTenantId(), id));
+            return true;
+        } catch (BusinessException ex) {
+            return false;
+        }
+    }
+
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public HelpOrderDTO claim(JwtClaims claims, Long id) {
         PharmacistProfile pharmacist = professionalIdentityService.getOrCreatePharmacistProfile(claims);
+        helpOrderMapper.lockOrder(claims.getTenantId(), id);
         HelpOrder order = requireOrder(claims.getTenantId(), id);
         ensurePharmacistCanHandle(pharmacist.getId(), order);
         if (!"SUBMITTED".equals(order.getStatus()) && !"PHARMACIST_IN_PROGRESS".equals(order.getStatus())) {
@@ -153,8 +188,10 @@ public class AdminHelpOrderService {
         return getDetail(claims, id);
     }
 
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public HelpOrderDTO reply(JwtClaims claims, Long id, HelpOrderReplyRequest request) {
         ProfessionalScope scope = resolveScope(claims);
+        helpOrderMapper.lockOrder(claims.getTenantId(), id);
         HelpOrder order = requireOrder(claims.getTenantId(), id);
         LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
         String fromStatus = order.getStatus();
@@ -211,10 +248,15 @@ public class AdminHelpOrderService {
         return getDetail(claims, id);
     }
 
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public HelpOrderDTO escalate(JwtClaims claims, Long id, HelpOrderEscalateRequest request) {
         PharmacistProfile pharmacist = professionalIdentityService.getOrCreatePharmacistProfile(claims);
+        helpOrderMapper.lockOrder(claims.getTenantId(), id);
         HelpOrder order = requireOrder(claims.getTenantId(), id);
         ensurePharmacistCanHandle(pharmacist.getId(), order);
+        if ("NEW_MEDICATION_REVIEW".equals(order.getCategory())) {
+            throw new BusinessException(409, "SELF_REPORT_CANNOT_ESCALATE");
+        }
         if (!"SUBMITTED".equals(order.getStatus()) && !"PHARMACIST_IN_PROGRESS".equals(order.getStatus())) {
             throw new BusinessException(ErrorCode.HELP_ORDER_STATUS_CONFLICT.getCode(), ErrorCode.HELP_ORDER_STATUS_CONFLICT.getMessage());
         }
@@ -247,10 +289,16 @@ public class AdminHelpOrderService {
         return getDetail(claims, id);
     }
 
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public HelpOrderDTO reject(JwtClaims claims, Long id, HelpOrderRejectRequest request) {
         ProfessionalScope scope = resolveScope(claims);
+        helpOrderMapper.lockOrder(claims.getTenantId(), id);
         HelpOrder order = requireOrder(claims.getTenantId(), id);
         ensureCurrentHandler(scope, order);
+        if ("NEW_MEDICATION_REVIEW".equals(order.getCategory()) && !"COMPLETED".equals(order.getScreeningStatus())
+                && selfReportedMedicationMapper.countActiveByWorkOrderId(claims.getTenantId(), id) > 0) {
+            throw new BusinessException(409, "DDI_RECHECK_REQUIRED");
+        }
         if ("CLOSED".equals(order.getStatus()) || "REJECTED".equals(order.getStatus())) {
             throw new BusinessException(ErrorCode.HELP_ORDER_STATUS_CONFLICT.getCode(), ErrorCode.HELP_ORDER_STATUS_CONFLICT.getMessage());
         }
@@ -275,10 +323,16 @@ public class AdminHelpOrderService {
         return getDetail(claims, id);
     }
 
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public HelpOrderDTO close(JwtClaims claims, Long id, HelpOrderCloseRequest request) {
         ProfessionalScope scope = resolveScope(claims);
+        helpOrderMapper.lockOrder(claims.getTenantId(), id);
         HelpOrder order = requireOrder(claims.getTenantId(), id);
         ensureCurrentHandler(scope, order);
+        if ("NEW_MEDICATION_REVIEW".equals(order.getCategory()) && !"COMPLETED".equals(order.getScreeningStatus())
+                && selfReportedMedicationMapper.countActiveByWorkOrderId(claims.getTenantId(), id) > 0) {
+            throw new BusinessException(409, "DDI_RECHECK_REQUIRED");
+        }
         if ("CLOSED".equals(order.getStatus()) || "REJECTED".equals(order.getStatus())) {
             throw new BusinessException(ErrorCode.HELP_ORDER_STATUS_CONFLICT.getCode(), ErrorCode.HELP_ORDER_STATUS_CONFLICT.getMessage());
         }
@@ -446,6 +500,7 @@ public class AdminHelpOrderService {
 
     private HelpOrderDTO toDto(Long tenantId, HelpOrder order, boolean includeEvents) {
         HelpOrderDTO dto = new HelpOrderDTO();
+        dto.setCareOperator(careOperations.latest("HELP_ORDER", order.getId()));
         dto.setId(order.getId());
         dto.setOrderNo(order.getOrderNo());
         dto.setPatientId(order.getPatientId());
@@ -457,6 +512,9 @@ public class AdminHelpOrderService {
         dto.setDescription(order.getDescription());
         dto.setStatus(order.getStatus());
         dto.setPriority(order.getPriority());
+        dto.setScreeningStatus(order.getScreeningStatus());
+        dto.setScreeningRiskLevel(order.getScreeningRiskLevel());
+        dto.setScreeningCheckedAt(order.getScreeningCheckedAt());
         dto.setRequiresOfflineEmergency(Boolean.TRUE.equals(order.getRequiresOfflineEmergency()));
         dto.setCurrentHandlerType(order.getCurrentHandlerType());
         dto.setCurrentHandlerId(order.getCurrentHandlerId());
@@ -471,6 +529,11 @@ public class AdminHelpOrderService {
         dto.setCreatedAt(formatDateTime(order.getCreateTime()));
         if (includeEvents) {
             dto.setPatientContext(buildPatientContext(tenantId, order.getPatientId(), order.getPatientName()));
+            if ("NEW_MEDICATION_REVIEW".equals(order.getCategory())) {
+                HelpOrderDTO.PatientContextDTO context = dto.getPatientContext();
+                context.setMedicationRiskCards(screening.cards(order));
+                context.setMedicationRiskCheckedAt(formatDateTime(order.getScreeningCheckedAt()));
+            }
         }
         if (includeEvents) {
             dto.setEvents(helpOrderEventMapper.selectByHelpOrderId(tenantId, order.getId()).stream().map(event -> toEventDto(tenantId, event)).toList());
@@ -487,6 +550,11 @@ public class AdminHelpOrderService {
         dto.setOperatorType(event.getOperatorType());
         dto.setOperatorId(event.getOperatorId());
         dto.setOperatorName(resolveOperatorName(tenantId, event.getOperatorType(), event.getOperatorId()));
+        var snapshot = careOperations.latest("HELP_EVENT", event.getId());
+        if (snapshot != null && "FAMILY".equals(snapshot.getOperatorType())) {
+            dto.setOperatorName("亲情号 · " + (snapshot.getName() == null ? "家属" : snapshot.getName())
+                    + (snapshot.getRelationship() == null ? "" : "（" + snapshot.getRelationship() + "）"));
+        }
         dto.setContent(event.getContent());
         dto.setAttachmentFileAssetId(event.getAttachmentFileAssetId());
         dto.setAttachments(loadAttachmentDtos(tenantId, event));
@@ -508,6 +576,18 @@ public class AdminHelpOrderService {
         dto.setPrimaryDiseaseName(patient.getPrimaryDiseaseName());
         dto.setDrugAllergy(patient.getDrugAllergy());
         dto.setFoodAllergy(patient.getFoodAllergy());
+        MedicationPlan plan = medicationPlanMapper.selectActiveByPatientId(tenantId, patientId);
+        if (plan != null) {
+            dto.setActivePlanItems(medicationPlanItemMapper.selectByPlanId(tenantId, plan.getId()).stream()
+                    .map(item -> new HelpOrderDTO.MedicationContextDTO(item.getId(), item.getDrugName(), item.getDosage(),
+                            item.getFrequencyCode(), item.getInstructions(), "ACTIVE"))
+                    .toList());
+        }
+        dto.setSelfReportedMedications(selfReportedMedicationMapper.selectByPatientId(tenantId, patientId).stream()
+                .filter(item -> "ACTIVE".equals(item.getStatus()) || "PENDING".equals(item.getStatus()))
+                .map(item -> new HelpOrderDTO.MedicationContextDTO(item.getId(), item.getDrugName(), item.getDosage(),
+                        null, item.getNotes(), item.getStatus()))
+                .toList());
         Map<String, Object> history = parseJsonToMap(patient.getMedicalHistoryJson());
         Object layer2 = history.get("layer2");
         if (layer2 instanceof Map<?, ?> layer2Map) {

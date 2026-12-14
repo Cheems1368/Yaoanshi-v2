@@ -21,6 +21,7 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 
@@ -81,6 +82,14 @@ public class AdminAuthService {
     }
 
     public TokenPair login(String username, String password, String role, Long tenantId) {
+        return login(username, password, role, tenantId, null);
+    }
+
+    public TokenPair loginSession(String username, String password, String role, Long tenantId) {
+        return login(username, password, role, tenantId, UUID.randomUUID().toString());
+    }
+
+    private TokenPair login(String username, String password, String role, Long tenantId, String sessionId) {
         String normalizedUsername = normalize(username);
         String normalizedPassword = normalize(password);
         long resolvedTenantId = resolveTenantId(tenantId);
@@ -96,7 +105,7 @@ public class AdminAuthService {
         List<String> roles = safeList(professionalIdentityRepository.selectRoleCodesByUserId(resolvedTenantId, user.getId()));
         String effectiveRole = resolveEffectiveRole(role, roles);
 
-        TokenPair tokenPair = createTokenPair(user, resolvedTenantId, roles, effectiveRole);
+        TokenPair tokenPair = createTokenPair(user, resolvedTenantId, roles, effectiveRole, sessionId);
         persistLoginRefreshState(resolvedTenantId, user.getId(), tokenPair);
         return tokenPair;
     }
@@ -116,7 +125,8 @@ public class AdminAuthService {
             throw new BusinessException(ErrorCode.ADMIN_AUTH_INVALID.getCode(), ErrorCode.ADMIN_AUTH_INVALID.getMessage());
         }
 
-        String expectedHash = stringRedisTemplate.opsForValue().get(refreshSessionKey(claims.getTenantId(), claims.getUserId()));
+        String sessionKey = refreshSessionKey(claims.getTenantId(), claims.getUserId(), claims.getDeviceId());
+        String expectedHash = stringRedisTemplate.opsForValue().get(sessionKey);
         if (!hashToken(tokenValue).equals(expectedHash)) {
             throw new BusinessException(ErrorCode.ADMIN_AUTH_INVALID.getCode(), ErrorCode.ADMIN_AUTH_INVALID.getMessage());
         }
@@ -128,7 +138,7 @@ public class AdminAuthService {
 
         List<String> roles = safeList(professionalIdentityRepository.selectRoleCodesByUserId(claims.getTenantId(), claims.getUserId()));
         String effectiveRole = resolveEffectiveRole(claims.getEffectiveRole(), roles);
-        TokenPair tokenPair = createTokenPair(user, claims.getTenantId(), roles, effectiveRole);
+        TokenPair tokenPair = createTokenPair(user, claims.getTenantId(), roles, effectiveRole, claims.getDeviceId());
         JwtClaims refreshClaims = jwtTokenService.parse(tokenPair.getRefreshToken());
         if (refreshClaims == null || refreshClaims.getExpiresAt() == null) {
             throw new IllegalStateException("Failed to parse freshly issued admin refresh token");
@@ -136,7 +146,7 @@ public class AdminAuthService {
         long ttlSeconds = Math.max(Duration.between(Instant.now(), refreshClaims.getExpiresAt()).getSeconds(), 1);
         Long rotated = stringRedisTemplate.execute(
                 ROTATE_REFRESH_SCRIPT,
-                List.of(refreshSessionKey(claims.getTenantId(), claims.getUserId())),
+                List.of(sessionKey),
                 expectedHash,
                 hashToken(tokenPair.getRefreshToken()),
                 Long.toString(ttlSeconds)
@@ -159,7 +169,7 @@ public class AdminAuthService {
         }
         Long revoked = stringRedisTemplate.execute(
                 REVOKE_REFRESH_SCRIPT,
-                List.of(refreshSessionKey(claims.getTenantId(), claims.getUserId())),
+                List.of(refreshSessionKey(claims.getTenantId(), claims.getUserId(), claims.getDeviceId())),
                 hashToken(tokenValue)
         );
         if (!Long.valueOf(1L).equals(revoked)) {
@@ -195,31 +205,31 @@ public class AdminAuthService {
         return true;
     }
 
-    private TokenPair createTokenPair(SystemUser user, Long tenantId, List<String> roles, String effectiveRole) {
+    private TokenPair createTokenPair(SystemUser user, Long tenantId, List<String> roles, String effectiveRole, String sessionId) {
         String displayName = StringUtils.hasText(user.getNickname()) ? user.getNickname() : user.getUsername();
-        String accessToken = jwtTokenService.generateProfessionalAccessToken(
+        String accessToken = sessionId == null ? jwtTokenService.generateProfessionalAccessToken(
                 user.getUsername(),
                 user.getId(),
                 tenantId,
                 displayName,
                 roles,
                 effectiveRole
-        );
-        String refreshToken = jwtTokenService.generateProfessionalRefreshToken(
+        ) : jwtTokenService.generateProfessionalAccessToken(user.getUsername(), user.getId(), tenantId, displayName, roles, effectiveRole, sessionId);
+        String refreshToken = sessionId == null ? jwtTokenService.generateProfessionalRefreshToken(
                 user.getUsername(),
                 user.getId(),
                 tenantId,
                 displayName,
                 roles,
                 effectiveRole
-        );
+        ) : jwtTokenService.generateProfessionalRefreshToken(user.getUsername(), user.getId(), tenantId, displayName, roles, effectiveRole, sessionId);
 
         TokenPair tokenPair = new TokenPair();
         tokenPair.setAccessToken(accessToken);
         tokenPair.setRefreshToken(refreshToken);
         tokenPair.setExpiresIn(jwtProperties.getAccessTokenSeconds());
         tokenPair.setRefreshExpiresIn(jwtProperties.getRefreshTokenSeconds());
-        tokenPair.setDeviceId(null);
+        tokenPair.setDeviceId(sessionId);
         return tokenPair;
     }
 
@@ -231,7 +241,7 @@ public class AdminAuthService {
 
         Duration refreshTtl = Duration.between(Instant.now(), refreshClaims.getExpiresAt());
         stringRedisTemplate.opsForValue().set(
-                refreshSessionKey(tenantId, userId),
+                refreshSessionKey(tenantId, userId, tokenPair.getDeviceId()),
                 hashToken(tokenPair.getRefreshToken()),
                 Math.max(refreshTtl.getSeconds(), 1),
                 TimeUnit.SECONDS
@@ -280,6 +290,10 @@ public class AdminAuthService {
 
     private String refreshSessionKey(Long tenantId, Long userId) {
         return "admin:session:refresh:" + tenantId + ":" + userId;
+    }
+
+    private String refreshSessionKey(Long tenantId, Long userId, String sessionId) {
+        return refreshSessionKey(tenantId, userId) + (StringUtils.hasText(sessionId) ? ":" + sessionId : "");
     }
 
     private String hashToken(String rawToken) {

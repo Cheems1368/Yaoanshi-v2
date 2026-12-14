@@ -16,11 +16,13 @@ public interface HelpOrderMapper {
     @Insert("""
             INSERT INTO help_order (
                 order_no, patient_id, submitted_by_type, submitted_by_id, category, title, description, status, priority,
+                screening_status, screening_risk_level, screening_checked_at, screening_result_json, screening_failure_code, confirmation_hash,
                 requires_offline_emergency, current_handler_type, current_handler_id, responsible_pharmacist_id, assigned_doctor_id,
                 first_responded_at, closed_at, reject_reason, service_notice,
                 creator, create_time, updater, update_time, deleted, tenant_id
             ) VALUES (
                 #{orderNo}, #{patientId}, #{submittedByType}, #{submittedById}, #{category}, #{title}, #{description}, #{status}, #{priority},
+                #{screeningStatus}, #{screeningRiskLevel}, #{screeningCheckedAt}, #{screeningResultJson}, #{screeningFailureCode}, #{confirmationHash},
                 #{requiresOfflineEmergency}, #{currentHandlerType}, #{currentHandlerId}, #{responsiblePharmacistId}, #{assignedDoctorId},
                 #{firstRespondedAt}, #{closedAt}, #{rejectReason}, #{serviceNotice},
                 #{creator}, #{createTime}, #{updater}, #{updateTime}, #{deleted}, #{tenantId}
@@ -31,6 +33,7 @@ public interface HelpOrderMapper {
 
     @Select("""
             SELECT ho.id, ho.order_no, ho.patient_id, ho.submitted_by_type, ho.submitted_by_id, ho.category, ho.title, ho.description, ho.status, ho.priority,
+                   ho.screening_status, ho.screening_risk_level, ho.screening_checked_at, ho.screening_result_json, ho.screening_failure_code,
                    ho.requires_offline_emergency, ho.current_handler_type, ho.current_handler_id, ho.responsible_pharmacist_id, ho.assigned_doctor_id,
                    ho.first_responded_at, ho.closed_at, ho.reject_reason, ho.service_notice,
                    ho.creator, ho.create_time, ho.updater, ho.update_time, ho.deleted, ho.tenant_id,
@@ -45,6 +48,7 @@ public interface HelpOrderMapper {
     @Select("""
             <script>
             SELECT ho.id, ho.order_no, ho.patient_id, ho.submitted_by_type, ho.submitted_by_id, ho.category, ho.title, ho.description, ho.status, ho.priority,
+                   ho.screening_status, ho.screening_risk_level, ho.screening_checked_at,
                    ho.requires_offline_emergency, ho.current_handler_type, ho.current_handler_id, ho.responsible_pharmacist_id, ho.assigned_doctor_id,
                    ho.first_responded_at, ho.closed_at, ho.reject_reason, ho.service_notice,
                    ho.creator, ho.create_time, ho.updater, ho.update_time, ho.deleted, ho.tenant_id,
@@ -100,6 +104,7 @@ public interface HelpOrderMapper {
     @Select("""
             <script>
             SELECT ho.id, ho.order_no, ho.patient_id, ho.submitted_by_type, ho.submitted_by_id, ho.category, ho.title, ho.description, ho.status, ho.priority,
+                   ho.screening_status, ho.screening_risk_level, ho.screening_checked_at,
                    ho.requires_offline_emergency, ho.current_handler_type, ho.current_handler_id, ho.responsible_pharmacist_id, ho.assigned_doctor_id,
                    ho.first_responded_at, ho.closed_at, ho.reject_reason, ho.service_notice,
                    ho.creator, ho.create_time, ho.updater, ho.update_time, ho.deleted, ho.tenant_id,
@@ -127,7 +132,17 @@ public interface HelpOrderMapper {
                    OR (ho.assigned_doctor_id IS NULL AND ho.status IN ('WAITING_DOCTOR', 'DOCTOR_IN_PROGRESS'))
               )
             </if>
-            ORDER BY ho.create_time DESC, ho.id DESC
+            ORDER BY
+            <if test="scopeType == 'PHARMACIST'">
+              CASE
+                WHEN ho.status NOT IN ('SUBMITTED', 'PHARMACIST_IN_PROGRESS') THEN 4
+                WHEN ho.priority = 'URGENT' THEN 0
+                WHEN ho.screening_status = 'PENDING_RECHECK' THEN 1
+                WHEN ho.screening_risk_level = 'MEDIUM' THEN 2
+                ELSE 3
+              END,
+            </if>
+            ho.create_time DESC, ho.id DESC
             LIMIT #{offset}, #{pageSize}
             </script>
             """)
@@ -179,6 +194,7 @@ public interface HelpOrderMapper {
             SET status = #{status},
                 current_handler_type = #{currentHandlerType},
                 current_handler_id = #{currentHandlerId},
+                responsible_pharmacist_id = #{responsiblePharmacistId},
                 assigned_doctor_id = #{assignedDoctorId},
                 first_responded_at = #{firstRespondedAt},
                 closed_at = #{closedAt},
@@ -189,4 +205,30 @@ public interface HelpOrderMapper {
             WHERE tenant_id = #{tenantId} AND id = #{id} AND deleted = 0
             """)
     int updateState(HelpOrder helpOrder);
+
+    @Select("SELECT id FROM help_order WHERE tenant_id = #{tenantId} AND id = #{id} AND deleted = 0 FOR UPDATE")
+    Long lockOrder(@Param("tenantId") Long tenantId, @Param("id") Long id);
+
+    @Select("""
+            SELECT id FROM help_order WHERE tenant_id = #{tenantId} AND patient_id = #{patientId}
+              AND id = (SELECT work_order_id FROM self_reported_medication
+                        WHERE tenant_id = #{tenantId} AND patient_id = #{patientId} AND id = #{id})
+            FOR UPDATE
+            """)
+    Long lockReportOrder(@Param("tenantId") Long tenantId, @Param("patientId") Long patientId, @Param("id") Long id);
+
+    @Select("SELECT id FROM patient WHERE tenant_id = #{tenantId} AND id = #{id} AND deleted = 0 FOR UPDATE")
+    Long lockPatient(@Param("tenantId") Long tenantId, @Param("id") Long id);
+
+    @Select("SELECT id FROM help_order WHERE tenant_id = #{tenantId} AND confirmation_hash = #{hash}")
+    Long confirmedOrder(@Param("tenantId") Long tenantId, @Param("hash") String hash);
+
+    @Update("""
+            UPDATE help_order SET screening_status = #{screeningStatus}, screening_risk_level = #{screeningRiskLevel},
+                screening_checked_at = #{screeningCheckedAt}, screening_result_json = #{screeningResultJson},
+                screening_failure_code = #{screeningFailureCode}, priority = #{priority},
+                updater = #{updater}, update_time = #{updateTime}
+            WHERE tenant_id = #{tenantId} AND id = #{id} AND deleted = 0
+            """)
+    int updateScreening(HelpOrder order);
 }

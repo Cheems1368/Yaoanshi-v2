@@ -13,20 +13,21 @@ import com.medicine.repository.identity.PatientMapper;
 import com.medicine.repository.identity.PatientProfileMapper;
 import com.medicine.service.auth.AppPatientService;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
-import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
-import java.time.format.DateTimeParseException;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
 @Service
 public class AppPatientProfileService {
+
+    private final CareOperationService careOperations;
 
     private static final long DEFAULT_TENANT_ID = 1L;
 
@@ -37,12 +38,14 @@ public class AppPatientProfileService {
     private final ObjectMapper objectMapper;
 
     public AppPatientProfileService(
+            CareOperationService careOperations,
             AppPatientService appPatientService,
             PatientMapper patientMapper,
             PatientProfileMapper patientProfileMapper,
             PatientHealthProfileMapper patientHealthProfileMapper,
             ObjectMapper objectMapper
     ) {
+        this.careOperations = careOperations;
         this.appPatientService = appPatientService;
         this.patientMapper = patientMapper;
         this.patientProfileMapper = patientProfileMapper;
@@ -59,6 +62,7 @@ public class AppPatientProfileService {
         return dto;
     }
 
+    @Transactional
     public AppPatientProfileDTO updateProfile(String subject, AppPatientProfileUpdateRequest request) {
         AppPatientService.AccessContext context = appPatientService.requireAccessContext(subject);
         Patient patient = context.patient();
@@ -73,6 +77,16 @@ public class AppPatientProfileService {
             touchAuditFields(profile, "app-patient-profile");
         }
 
+        if (StringUtils.hasText(request.getIdCard())) validateIdentityMaterial(request.getIdCard().trim());
+        if (Boolean.TRUE.equals(request.getRealNameVerified())) {
+            String name = textOrExisting(request.getName(), patient.getName());
+            boolean hospitalIdentity = "院内患者编号".equals(textOrExisting(request.getIdType(), profile.getIdType()))
+                    && StringUtils.hasText(patient.getHospitalPatientId());
+            if (!StringUtils.hasText(name) || (!StringUtils.hasText(request.getIdCard())
+                    && !StringUtils.hasText(profile.getIdentityMaterialHash()) && !hospitalIdentity)) {
+                throw new com.medicine.common.exception.BusinessException(400, "IDENTITY_MATERIAL_REQUIRED");
+            }
+        }
         boolean archiveIdentityMaterial = StringUtils.hasText(request.getIdCard())
                 || Boolean.TRUE.equals(request.getRealNameVerified())
                 || Boolean.TRUE.equals(profile.getRealNameVerified());
@@ -102,7 +116,11 @@ public class AppPatientProfileService {
         profile.setPatientType(numberOrExisting(request.getPatientType(), profile.getPatientType()));
         profile.setInsurance(numberOrExisting(request.getInsurance(), profile.getInsurance()));
         profile.setRealNameVerified(booleanOrExisting(request.getRealNameVerified(), profile.getRealNameVerified()));
-        profile.setRealNameVerifiedTime(dateTimeOrExisting(request.getRealNameVerifiedTime(), profile.getRealNameVerifiedTime()));
+        if (Boolean.TRUE.equals(request.getRealNameVerified())) {
+            profile.setRealNameVerifiedTime(LocalDateTime.now(ZoneOffset.UTC));
+        } else if (Boolean.FALSE.equals(request.getRealNameVerified())) {
+            profile.setRealNameVerifiedTime(null);
+        }
         if (StringUtils.hasText(request.getIdCard())) {
             profile.setIdentityMaterialHash(sha256Hex(request.getIdCard().trim()));
         }
@@ -115,6 +133,7 @@ public class AppPatientProfileService {
         }
 
         patientProfileMapper.upsert(profile);
+        careOperations.record(context, "PROFILE", patient.getId());
         return toProfileDto(patient, profile);
     }
 
@@ -125,6 +144,7 @@ public class AppPatientProfileService {
         return toHealthDto(context.patient().getId(), profile);
     }
 
+    @Transactional
     public AppPatientHealthProfileDTO updateHealthProfile(String subject, AppPatientHealthProfileUpdateRequest request) {
         AppPatientService.AccessContext context = appPatientService.requireAccessContext(subject);
         Patient patient = context.patient();
@@ -157,6 +177,7 @@ public class AppPatientProfileService {
         profile.setSubmittedAt(now);
 
         patientHealthProfileMapper.upsert(profile);
+        careOperations.record(context, "HEALTH_PROFILE", patient.getId());
 
         patient.setPrimaryDiseaseName(profile.getLayer1Diagnosis());
         patient.setDrugAllergy(profile.getLayer1Allergy());
@@ -182,8 +203,21 @@ public class AppPatientProfileService {
         return toHealthDto(patient.getId(), profile);
     }
 
+    private void validateIdentityMaterial(String value) {
+        if (!value.matches("[1-9]\\d{16}[0-9Xx]")) {
+            throw new com.medicine.common.exception.BusinessException(400, "IDENTITY_MATERIAL_INVALID");
+        }
+        try {
+            java.time.LocalDate birth = java.time.LocalDate.parse(value.substring(6, 14), java.time.format.DateTimeFormatter.BASIC_ISO_DATE);
+            if (birth.isAfter(java.time.LocalDate.now()) || birth.getYear() < 1800) throw new IllegalArgumentException();
+        } catch (java.time.DateTimeException | IllegalArgumentException ex) {
+            throw new com.medicine.common.exception.BusinessException(400, "IDENTITY_MATERIAL_INVALID");
+        }
+    }
+
     private AppPatientProfileDTO toProfileDto(Patient patient, PatientProfile profile) {
         AppPatientProfileDTO dto = new AppPatientProfileDTO();
+        dto.setCareOperator(careOperations.latest("PROFILE", patient.getId()));
         dto.setPatientId(patient.getId());
         dto.setName(patient.getName());
         dto.setPhone(profile == null ? patient.getMobile() : fallbackText(profile.getContactMobile(), patient.getMobile()));
@@ -217,6 +251,7 @@ public class AppPatientProfileService {
 
     private AppPatientHealthProfileDTO toHealthDto(Long patientId, PatientHealthProfile profile) {
         AppPatientHealthProfileDTO dto = new AppPatientHealthProfileDTO();
+        dto.setCareOperator(careOperations.latest("HEALTH_PROFILE", patientId));
         dto.setPatientId(patientId);
         if (profile == null) {
             return dto;
@@ -322,17 +357,6 @@ public class AppPatientProfileService {
 
     private Boolean booleanOrExisting(Boolean incoming, Boolean existing) {
         return incoming == null ? existing : incoming;
-    }
-
-    private LocalDateTime dateTimeOrExisting(String incoming, LocalDateTime existing) {
-        if (!StringUtils.hasText(incoming)) {
-            return existing;
-        }
-        try {
-            return LocalDateTime.ofInstant(Instant.parse(incoming.trim()), ZoneOffset.UTC);
-        } catch (DateTimeParseException ex) {
-            return existing;
-        }
     }
 
     private String sha256Hex(String value) {

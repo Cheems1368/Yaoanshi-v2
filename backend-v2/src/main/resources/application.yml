@@ -74,9 +74,7 @@ medicine:
     secret-key: ${MEDICINE_STORAGE_SECRET_KEY:minioadmin}
     region: ${MEDICINE_STORAGE_REGION:us-east-1}
   ocr:
-    base-url: ${MEDICINE_OCR_BASE_URL:https://api.siliconflow.cn/v1/chat/completions}
-    api-key: ${MEDICINE_OCR_API_KEY:}
-    model: ${MEDICINE_OCR_MODEL:deepseek-ai/deepseek-vl2}
+    base-url: ${MEDICINE_LOCAL_OCR_BASE_URL:http://127.0.0.1:19090/ocr}
     timeout-ms: ${MEDICINE_OCR_TIMEOUT_MS:30000}
   speech:
     xfyun:

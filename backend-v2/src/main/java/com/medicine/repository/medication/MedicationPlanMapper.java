@@ -8,6 +8,9 @@ import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
 import org.apache.ibatis.annotations.Update;
 
+import java.time.LocalDateTime;
+import java.util.List;
+
 @Mapper
 public interface MedicationPlanMapper {
 
@@ -84,16 +87,23 @@ public interface MedicationPlanMapper {
             """)
     int update(MedicationPlan plan);
 
+    @Select("""
+            SELECT id FROM medication_plan
+            WHERE tenant_id = #{tenantId} AND patient_id = #{patientId} AND status = 'ACTIVE' AND deleted = 0
+            ORDER BY id
+            """)
+    List<Long> activeIds(@Param("tenantId") Long tenantId, @Param("patientId") Long patientId);
+
     @Update("""
             UPDATE medication_plan
-            SET status = #{status},
-                updater = #{updater},
-                update_time = #{updateTime}
-            WHERE tenant_id = #{tenantId}
-              AND patient_id = #{patientId}
-              AND id <> #{id}
-              AND status = 'ACTIVE'
-              AND deleted = 0
+            SET status = 'REPLACED', effective_to = LEAST(COALESCE(effective_to, #{at}), #{at}),
+                updater = 'admin-med-plan', update_time = #{at}
+            WHERE tenant_id = #{tenantId} AND patient_id = #{patientId} AND id = #{id}
+              AND status = 'ACTIVE' AND deleted = 0
             """)
-    int replaceOtherActivePlans(MedicationPlan plan);
+    int replaceActive(@Param("tenantId") Long tenantId, @Param("patientId") Long patientId,
+                      @Param("id") Long id, @Param("at") LocalDateTime at);
+
+    @Select("SELECT * FROM medication_plan WHERE tenant_id = #{tenantId} AND id = #{id} AND deleted = 0 FOR UPDATE")
+    MedicationPlan selectByIdForUpdate(@Param("tenantId") Long tenantId, @Param("id") Long id);
 }

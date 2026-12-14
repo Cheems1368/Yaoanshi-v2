@@ -5,6 +5,10 @@ import com.medicine.api.dto.ddi.AdminDdiRiskCardDTO;
 import java.util.List;
 
 public class PrescriptionDTO {
+    private com.medicine.api.dto.identity.CareOperatorDTO careOperator;
+    public com.medicine.api.dto.identity.CareOperatorDTO getCareOperator() { return careOperator; }
+    public void setCareOperator(com.medicine.api.dto.identity.CareOperatorDTO value) { careOperator = value; }
+
 
     private Long id;
     private Long patientId;

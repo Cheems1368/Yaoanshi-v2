@@ -4,6 +4,16 @@ import java.util.List;
 
 public class MedicationPlanDTO {
 
+    private Long expectedActivePlanId;
+
+    public Long getExpectedActivePlanId() {
+        return expectedActivePlanId;
+    }
+
+    public void setExpectedActivePlanId(Long expectedActivePlanId) {
+        this.expectedActivePlanId = expectedActivePlanId;
+    }
+
     private Long id;
     private Long patientId;
     private String patientName;
@@ -151,6 +161,14 @@ public class MedicationPlanDTO {
 
     public static class ItemDTO {
         private Long id;
+        private Long sourceSelfReportedMedicationId;
+        public Long getSourceSelfReportedMedicationId() { return sourceSelfReportedMedicationId; }
+        public void setSourceSelfReportedMedicationId(Long sourceSelfReportedMedicationId) { this.sourceSelfReportedMedicationId = sourceSelfReportedMedicationId; }
+
+        private String sourceDosage;
+        public String getSourceDosage() { return sourceDosage; }
+        public void setSourceDosage(String sourceDosage) { this.sourceDosage = sourceDosage; }
+
         private String drugName;
         private String drugSpec;
         private String dosage;

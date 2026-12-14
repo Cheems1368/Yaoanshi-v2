@@ -28,6 +28,7 @@ import com.medicine.service.app.AppDdiScreeningService;
 import com.medicine.service.auth.JwtClaims;
 import com.medicine.service.auth.ProfessionalIdentityService;
 import org.springframework.stereotype.Service;
+import com.medicine.service.app.CareOperationService;
 import org.springframework.util.StringUtils;
 
 import java.math.RoundingMode;
@@ -45,6 +46,8 @@ import java.util.stream.Collectors;
 @Service
 public class AdminPrescriptionService {
 
+    private final CareOperationService careOperations;
+
     private final PrescriptionMapper prescriptionMapper;
     private final PrescriptionItemMapper prescriptionItemMapper;
     private final PrescriptionAttachmentMapper prescriptionAttachmentMapper;
@@ -56,6 +59,7 @@ public class AdminPrescriptionService {
     private final AppDdiScreeningService appDdiScreeningService;
 
     public AdminPrescriptionService(
+            CareOperationService careOperations,
             PrescriptionMapper prescriptionMapper,
             PrescriptionItemMapper prescriptionItemMapper,
             PrescriptionAttachmentMapper prescriptionAttachmentMapper,
@@ -66,6 +70,7 @@ public class AdminPrescriptionService {
             ProfessionalIdentityService professionalIdentityService,
             AppDdiScreeningService appDdiScreeningService
     ) {
+        this.careOperations = careOperations;
         this.prescriptionMapper = prescriptionMapper;
         this.prescriptionItemMapper = prescriptionItemMapper;
         this.prescriptionAttachmentMapper = prescriptionAttachmentMapper;
@@ -232,6 +237,7 @@ public class AdminPrescriptionService {
 
     private PrescriptionDTO toDto(Long tenantId, Prescription prescription, boolean includeDetails) {
         PrescriptionDTO dto = new PrescriptionDTO();
+        dto.setCareOperator(careOperations.latest("PRESCRIPTION", prescription.getId()));
         dto.setId(prescription.getId());
         dto.setPatientId(prescription.getPatientId());
         dto.setPatientName(prescription.getPatientName());

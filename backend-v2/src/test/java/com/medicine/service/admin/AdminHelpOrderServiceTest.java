@@ -47,6 +47,13 @@ import static org.mockito.Mockito.when;
 @ExtendWith(MockitoExtension.class)
 class AdminHelpOrderServiceTest {
 
+    @org.mockito.Mock
+    private com.medicine.service.app.CareOperationService careOperations;
+    @Mock private com.medicine.service.app.SelfReportScreening screening;
+    @Mock private com.medicine.repository.medication.MedicationPlanMapper medicationPlanMapper;
+    @Mock private com.medicine.repository.medication.MedicationPlanItemMapper medicationPlanItemMapper;
+    @Mock private com.medicine.repository.medication.SelfReportedMedicationMapper selfReportedMedicationMapper;
+
     @Mock
     private HelpOrderMapper helpOrderMapper;
 
@@ -369,6 +376,36 @@ class AdminHelpOrderServiceTest {
                 .hasMessage("HELP_ORDER_PERMISSION_DENIED");
 
         verify(helpOrderMapper, never()).updateState(any(HelpOrder.class));
+    }
+
+    @Test
+    void shouldShowCurrentPlanAndPendingSelfReportsWithStoredRiskCards() {
+        JwtClaims claims = pharmacistClaims();
+        HelpOrder order = helpOrder("PHARMACIST_IN_PROGRESS", 1L, "PHARMACIST", 1L, null);
+        order.setCategory("NEW_MEDICATION_REVIEW");
+        when(professionalIdentityService.isPharmacist(claims)).thenReturn(true);
+        when(professionalIdentityService.getOrCreatePharmacistProfile(claims)).thenReturn(pharmacist(1L));
+        when(helpOrderMapper.selectById(1L, 801L)).thenReturn(order);
+        when(patientMapper.selectByIdAndTenant(1L, 301L)).thenReturn(patient());
+        var plan = new com.medicine.domain.medication.MedicationPlan(); plan.setId(91L);
+        when(medicationPlanMapper.selectActiveByPatientId(1L, 301L)).thenReturn(plan);
+        var item = new com.medicine.domain.medication.MedicationPlanItem(); item.setId(11L); item.setDrugName("Plan A"); item.setDosage("test-dose"); item.setFrequencyCode("QD");
+        when(medicationPlanItemMapper.selectByPlanId(1L, 91L)).thenReturn(List.of(item));
+        var pending = new com.medicine.domain.medication.SelfReportedMedication(); pending.setId(12L); pending.setDrugName("Report B"); pending.setStatus("PENDING");
+        var stopped = new com.medicine.domain.medication.SelfReportedMedication(); stopped.setId(13L); stopped.setDrugName("Stopped C"); stopped.setStatus("STOPPED");
+        var transferred = new com.medicine.domain.medication.SelfReportedMedication(); transferred.setId(14L); transferred.setDrugName("Plan A"); transferred.setStatus("TRANSFERRED");
+        when(selfReportedMedicationMapper.selectByPatientId(1L, 301L)).thenReturn(List.of(pending, stopped, transferred));
+        var card = new com.medicine.api.dto.ddi.AdminDdiRiskCardDTO();
+        card.setSeverity("HIGH");
+        order.setScreeningCheckedAt(java.time.LocalDateTime.now());
+        when(screening.cards(order)).thenReturn(List.of(card));
+        var result = adminHelpOrderService.getDetail(claims, 801L).getPatientContext();
+        assertThat(result.getActivePlanItems()).hasSize(1);
+        assertThat(result.getActivePlanItems().get(0).frequencyCode()).isEqualTo("QD");
+        assertThat(result.getSelfReportedMedications()).hasSize(1);
+        assertThat(result.getSelfReportedMedications().get(0).status()).isEqualTo("PENDING");
+        assertThat(result.getMedicationRiskCards().get(0).getSeverity()).isEqualTo("HIGH");
+        assertThat(result.getMedicationRiskCheckedAt()).isNotBlank();
     }
 
     private JwtClaims pharmacistClaims() {

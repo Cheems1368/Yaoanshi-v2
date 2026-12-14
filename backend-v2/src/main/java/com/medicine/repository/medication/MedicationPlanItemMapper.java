@@ -16,10 +16,10 @@ public interface MedicationPlanItemMapper {
 
     @Insert("""
             INSERT INTO medication_plan_item (
-                plan_id, drug_name, drug_spec, dosage, frequency_code, time_points_json, meal_relation, route, instructions, sort_order,
+                plan_id, source_self_reported_medication_id, drug_name, drug_spec, dosage, frequency_code, time_points_json, meal_relation, route, instructions, sort_order,
                 creator, create_time, updater, update_time, deleted, tenant_id
             ) VALUES (
-                #{planId}, #{drugName}, #{drugSpec}, #{dosage}, #{frequencyCode}, #{timePointsJson}, #{mealRelation}, #{route}, #{instructions}, #{sortOrder},
+                #{planId}, #{sourceSelfReportedMedicationId}, #{drugName}, #{drugSpec}, #{dosage}, #{frequencyCode}, #{timePointsJson}, #{mealRelation}, #{route}, #{instructions}, #{sortOrder},
                 #{creator}, #{createTime}, #{updater}, #{updateTime}, #{deleted}, #{tenantId}
             )
             """)
@@ -27,7 +27,7 @@ public interface MedicationPlanItemMapper {
     int insert(MedicationPlanItem item);
 
     @Select("""
-            SELECT id, plan_id, drug_name, drug_spec, dosage, frequency_code, time_points_json, meal_relation, route, instructions, sort_order,
+            SELECT id, plan_id, source_self_reported_medication_id, drug_name, drug_spec, dosage, frequency_code, time_points_json, meal_relation, route, instructions, sort_order,
                    creator, create_time, updater, update_time, deleted, tenant_id
             FROM medication_plan_item
             WHERE tenant_id = #{tenantId} AND id = #{id} AND deleted = 0
@@ -35,9 +35,12 @@ public interface MedicationPlanItemMapper {
     MedicationPlanItem selectById(@Param("tenantId") Long tenantId, @Param("id") Long id);
 
     @Select("""
-            SELECT id, plan_id, drug_name, drug_spec, dosage, frequency_code, time_points_json, meal_relation, route, instructions, sort_order,
-                   creator, create_time, updater, update_time, deleted, tenant_id
-            FROM medication_plan_item
+            SELECT id, plan_id, source_self_reported_medication_id, drug_name, drug_spec, dosage, frequency_code, time_points_json, meal_relation, route, instructions, sort_order,
+                   creator, create_time, updater, update_time, deleted, tenant_id,
+                   (SELECT s.dosage FROM self_reported_medication s
+                    WHERE s.tenant_id = i.tenant_id AND s.id = i.source_self_reported_medication_id
+                      AND s.deleted = 0) AS source_dosage
+            FROM medication_plan_item i
             WHERE tenant_id = #{tenantId} AND plan_id = #{planId} AND deleted = 0
             ORDER BY sort_order ASC, id ASC
             """)

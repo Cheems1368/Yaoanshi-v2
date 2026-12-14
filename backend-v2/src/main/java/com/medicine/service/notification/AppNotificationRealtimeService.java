@@ -17,12 +17,14 @@ import java.util.concurrent.ConcurrentHashMap;
 @Service
 public class AppNotificationRealtimeService {
 
+    private final com.medicine.repository.identity.PatientFamilyBindingMapper familyBindings;
     private final ObjectMapper objectMapper;
     private final Map<String, Subscription> sessionSubscriptions = new ConcurrentHashMap<>();
     private final Map<String, Set<WebSocketSession>> subscriptions = new ConcurrentHashMap<>();
 
-    public AppNotificationRealtimeService(ObjectMapper objectMapper) {
+    public AppNotificationRealtimeService(ObjectMapper objectMapper, com.medicine.repository.identity.PatientFamilyBindingMapper familyBindings) {
         this.objectMapper = objectMapper;
+        this.familyBindings = familyBindings;
     }
 
     public void register(WebSocketSession session, String targetType, Long targetId) {
@@ -58,6 +60,7 @@ public class AppNotificationRealtimeService {
         String message;
         try {
             message = objectMapper.writeValueAsString(Map.of(
+                    "notificationId", log.getId(),
                     "businessType", safe(log.getBusinessType()),
                     "businessId", log.getBusinessId(),
                     "targetType", safe(log.getTargetType()),
@@ -93,6 +96,14 @@ public class AppNotificationRealtimeService {
     private Set<WebSocketSession> resolveTargets(NotificationLog log) {
         if (log == null) {
             return Set.of();
+        }
+        if ("PATIENT".equals(log.getTargetType())) {
+            Set<WebSocketSession> matches = new LinkedHashSet<>();
+            for (Long accountId : familyBindings.notificationRecipients(log.getTenantId(), log.getTargetId())) {
+                Set<WebSocketSession> current = subscriptions.get(Subscription.key("APP_ACCOUNT", accountId));
+                if (current != null) matches.addAll(current);
+            }
+            return matches;
         }
         if (log.getTargetId() != null && log.getTargetId() > 0) {
             return subscriptions.get(Subscription.key(log.getTargetType(), log.getTargetId()));

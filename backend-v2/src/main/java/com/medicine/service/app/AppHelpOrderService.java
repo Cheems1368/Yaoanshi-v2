@@ -39,6 +39,8 @@ import java.util.concurrent.ThreadLocalRandom;
 @Service
 public class AppHelpOrderService {
 
+    private final CareOperationService careOperations;
+
     private static final long DEFAULT_TENANT_ID = 1L;
     private static final int MAX_EVENT_ATTACHMENTS = 3;
     private static final Duration HELP_ORDER_DOWNLOAD_TTL = Duration.ofMinutes(15);
@@ -57,6 +59,7 @@ public class AppHelpOrderService {
     private final HelpOrderVoiceTranscriptionService voiceTranscriptionService;
 
     public AppHelpOrderService(
+            CareOperationService careOperations,
             HelpOrderMapper helpOrderMapper,
             HelpOrderEventMapper helpOrderEventMapper,
             HelpOrderEventAttachmentMapper helpOrderEventAttachmentMapper,
@@ -70,6 +73,7 @@ public class AppHelpOrderService {
             ObjectMapper objectMapper,
             HelpOrderVoiceTranscriptionService voiceTranscriptionService
     ) {
+        this.careOperations = careOperations;
         this.helpOrderMapper = helpOrderMapper;
         this.helpOrderEventMapper = helpOrderEventMapper;
         this.helpOrderEventAttachmentMapper = helpOrderEventAttachmentMapper;
@@ -84,6 +88,7 @@ public class AppHelpOrderService {
         this.voiceTranscriptionService = voiceTranscriptionService;
     }
 
+    @org.springframework.transaction.annotation.Transactional
     public HelpOrderDTO create(String subject, HelpOrderDTO request) {
         AppPatientService.AccessContext context = appPatientService.requireAccessContext(subject);
         Patient patient = context.patient();
@@ -112,6 +117,7 @@ public class AppHelpOrderService {
         order.setServiceNotice(blankToNull(request.getServiceNotice()));
         applyAudit(order, "app-help-order", now);
         helpOrderMapper.insert(order);
+        careOperations.record(context, "HELP_ORDER", order.getId());
 
         appendEvent(order.getId(), "SUBMITTED", null, "SUBMITTED", context.operatorType(), context.appAccount().getId(), order.getDescription(), attachments, voiceFiles, now);
         createNotification(
@@ -125,6 +131,7 @@ public class AppHelpOrderService {
         return getDetail(subject, order.getId());
     }
 
+    @org.springframework.transaction.annotation.Transactional
     public HelpOrderDTO reply(String subject, Long id, HelpOrderReplyRequest request) {
         AppPatientService.AccessContext context = appPatientService.requireAccessContext(subject);
         HelpOrder order = helpOrderMapper.selectById(DEFAULT_TENANT_ID, id);
@@ -199,6 +206,7 @@ public class AppHelpOrderService {
 
     private HelpOrderDTO toDto(HelpOrder order, boolean includeEvents) {
         HelpOrderDTO dto = new HelpOrderDTO();
+        dto.setCareOperator(careOperations.latest("HELP_ORDER", order.getId()));
         dto.setId(order.getId());
         dto.setOrderNo(order.getOrderNo());
         dto.setPatientId(order.getPatientId());
@@ -237,6 +245,11 @@ public class AppHelpOrderService {
         dto.setOperatorType(event.getOperatorType());
         dto.setOperatorId(event.getOperatorId());
         dto.setOperatorName(resolveOperatorName(event.getOperatorType(), event.getOperatorId()));
+        var snapshot = careOperations.latest("HELP_EVENT", event.getId());
+        if (snapshot != null && "FAMILY".equals(snapshot.getOperatorType())) {
+            dto.setOperatorName("亲情号 · " + (snapshot.getName() == null ? "家属" : snapshot.getName())
+                    + (snapshot.getRelationship() == null ? "" : "（" + snapshot.getRelationship() + "）"));
+        }
         dto.setContent(event.getContent());
         dto.setAttachmentFileAssetId(event.getAttachmentFileAssetId());
         dto.setAttachments(loadAttachmentDtos(event));
@@ -282,6 +295,8 @@ public class AppHelpOrderService {
         event.setMetadataJson(null);
         applyAudit(event, "app-help-order", now);
         helpOrderEventMapper.insert(event);
+        AppAccount actor = appAccountMapper.selectByIdAndTenant(DEFAULT_TENANT_ID, operatorId);
+        if (actor != null) careOperations.record(appPatientService.requireAccessContext(actor.getMobile()), "HELP_EVENT", event.getId());
         appendAttachments(event.getId(), helpOrderId, attachments, voiceFiles, now);
     }
 

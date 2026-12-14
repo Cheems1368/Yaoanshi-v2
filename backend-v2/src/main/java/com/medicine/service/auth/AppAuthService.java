@@ -222,12 +222,24 @@ public class AppAuthService {
         return true;
     }
 
+    @org.springframework.transaction.annotation.Transactional(readOnly = true)
     public AppCurrentAccountDTO getCurrentAccount(String subject, String deviceId) {
         AppAccount appAccount = appAccountMapper.selectActiveByMobile(DEFAULT_TENANT_ID, subject);
         var patientSummary = appPatientService.getCurrentPatient(subject);
 
         AppCurrentAccountDTO dto = new AppCurrentAccountDTO();
         dto.setMobile(subject);
+        dto.setAccountId(appAccount == null ? null : appAccount.getId());
+        var invitations = appPatientService.getInvitations(subject);
+        dto.setPendingInvitationCount(invitations.size());
+        dto.setCareStatus(patientSummary != null ? "ACTIVE" : invitations.isEmpty() ? "NONE" : "INVITED");
+        if (appAccount != null && "FAMILY".equals(appAccount.getAccountType()) && patientSummary != null) {
+            var bindings = appPatientService.getFamilyBindings(subject);
+            if (!bindings.isEmpty()) {
+                dto.setCareBindingId(bindings.get(0).getId());
+                dto.setCareRelationship(bindings.get(0).getRelationshipType());
+            }
+        }
         dto.setDisplayName(appAccount == null ? null : appAccount.getDisplayName());
         dto.setAccountType(appAccount == null ? null : appAccount.getAccountType());
         dto.setBound(patientSummary != null);
@@ -243,7 +255,7 @@ public class AppAuthService {
         AppAccount existingAccount = appAccountMapper.selectActiveByMobile(DEFAULT_TENANT_ID, mobile);
         LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
         if (existingAccount != null) {
-            existingAccount.setDisplayName(mobile);
+            if (!StringUtils.hasText(existingAccount.getDisplayName())) existingAccount.setDisplayName(mobile);
             existingAccount.setLastLoginTime(now);
             existingAccount.setLastLoginIp("127.0.0.1");
             existingAccount.setUpdater("app-auth");

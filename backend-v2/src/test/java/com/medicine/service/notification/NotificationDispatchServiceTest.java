@@ -22,6 +22,15 @@ import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
 class NotificationDispatchServiceTest {
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = { "NEW_MEDICATION_REVIEW", "HELP_ORDER_DOCTOR_DECISION" })
+    void shouldSendReviewOrdersAndDoctorDecisionsThroughProfessionalRealtime(String type) {
+        when(realtimeService.dispatch(any(NotificationLog.class))).thenReturn(NotificationDispatchService.DispatchResult.sent());
+        NotificationLog log = notificationDispatchService.createAndDispatch(1L, "unit-test", "PHARMACIST", 101L, type, 6001L, Map.of(), LocalDateTime.now());
+        assertThat(log.getChannel()).isEqualTo("WEBSOCKET");
+        assertThat(log.getDeliveryStatus()).isEqualTo("SENT");
+        verify(realtimeService).dispatch(log);
+    }
 
     @Mock
     private NotificationLogMapper notificationLogMapper;

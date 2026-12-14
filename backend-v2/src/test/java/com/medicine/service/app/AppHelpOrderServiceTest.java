@@ -47,6 +47,9 @@ import static org.mockito.Mockito.when;
 @ExtendWith(MockitoExtension.class)
 class AppHelpOrderServiceTest {
 
+    @org.mockito.Mock
+    private com.medicine.service.app.CareOperationService careOperations;
+
     @Mock
     private HelpOrderMapper helpOrderMapper;
 

@@ -1,6 +1,22 @@
 package com.medicine.api.dto.medication;
 
 public class SelfReportedMedicationDTO {
+    private java.time.LocalDateTime screeningCheckedAt;
+    public java.time.LocalDateTime getScreeningCheckedAt() { return screeningCheckedAt; }
+    public void setScreeningCheckedAt(java.time.LocalDateTime screeningCheckedAt) { this.screeningCheckedAt = screeningCheckedAt; }
+
+    private String screeningRiskLevel;
+    public String getScreeningRiskLevel() { return screeningRiskLevel; }
+    public void setScreeningRiskLevel(String screeningRiskLevel) { this.screeningRiskLevel = screeningRiskLevel; }
+
+    private String screeningStatus;
+    public String getScreeningStatus() { return screeningStatus; }
+    public void setScreeningStatus(String screeningStatus) { this.screeningStatus = screeningStatus; }
+
+    private com.medicine.api.dto.identity.CareOperatorDTO careOperator;
+    public com.medicine.api.dto.identity.CareOperatorDTO getCareOperator() { return careOperator; }
+    public void setCareOperator(com.medicine.api.dto.identity.CareOperatorDTO value) { careOperator = value; }
+
 
     private Long id;
     private Long patientId;

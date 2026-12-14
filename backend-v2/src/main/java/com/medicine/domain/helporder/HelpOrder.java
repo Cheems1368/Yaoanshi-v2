@@ -5,6 +5,30 @@ import com.medicine.domain.common.BaseEntity;
 import java.time.LocalDateTime;
 
 public class HelpOrder extends BaseEntity {
+    private String confirmationHash;
+    public String getConfirmationHash() { return confirmationHash; }
+    public void setConfirmationHash(String confirmationHash) { this.confirmationHash = confirmationHash; }
+
+    private String screeningFailureCode;
+    public String getScreeningFailureCode() { return screeningFailureCode; }
+    public void setScreeningFailureCode(String screeningFailureCode) { this.screeningFailureCode = screeningFailureCode; }
+
+    private String screeningResultJson;
+    public String getScreeningResultJson() { return screeningResultJson; }
+    public void setScreeningResultJson(String screeningResultJson) { this.screeningResultJson = screeningResultJson; }
+
+    private java.time.LocalDateTime screeningCheckedAt;
+    public java.time.LocalDateTime getScreeningCheckedAt() { return screeningCheckedAt; }
+    public void setScreeningCheckedAt(java.time.LocalDateTime screeningCheckedAt) { this.screeningCheckedAt = screeningCheckedAt; }
+
+    private String screeningRiskLevel;
+    public String getScreeningRiskLevel() { return screeningRiskLevel; }
+    public void setScreeningRiskLevel(String screeningRiskLevel) { this.screeningRiskLevel = screeningRiskLevel; }
+
+    private String screeningStatus;
+    public String getScreeningStatus() { return screeningStatus; }
+    public void setScreeningStatus(String screeningStatus) { this.screeningStatus = screeningStatus; }
+
 
     private String orderNo;
     private Long patientId;

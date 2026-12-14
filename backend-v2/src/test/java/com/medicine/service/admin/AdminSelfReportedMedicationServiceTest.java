@@ -34,6 +34,9 @@ import static org.mockito.Mockito.*;
 @ExtendWith(MockitoExtension.class)
 class AdminSelfReportedMedicationServiceTest {
 
+    @org.mockito.Mock
+    private com.medicine.service.app.CareOperationService careOperations;
+
     @Mock
     private SelfReportedMedicationMapper selfReportedMedicationMapper;
     @Mock
@@ -59,7 +62,11 @@ class AdminSelfReportedMedicationServiceTest {
 
     @BeforeEach
     void setUp() {
+        org.mockito.Mockito.lenient().when(helpOrderEventMapper.insert(any())).thenReturn(1);
         service = new AdminSelfReportedMedicationService(
+                org.mockito.Mockito.mock(com.medicine.service.app.SelfReportScreening.class),
+                org.mockito.Mockito.mock(com.medicine.repository.identity.PatientMapper.class),
+                careOperations,
                 selfReportedMedicationMapper,
                 helpOrderMapper,
                 helpOrderEventMapper,
@@ -220,7 +227,7 @@ class AdminSelfReportedMedicationServiceTest {
     }
 
     @Test
-    void markTransferred_matchingPlanItem_updatesRecord() {
+    void markTransferred_unboundPlanItem_isRejected() {
         SelfReportedMedication srm = pendingSrm(1L, 42L, "阿司匹林");
         stubAccessibleWorkOrder(srm);
         MedicationPlanItem item = new MedicationPlanItem();
@@ -232,14 +239,46 @@ class AdminSelfReportedMedicationServiceTest {
         when(medicationPlanItemMapper.selectById(1L, 501L)).thenReturn(item);
         when(medicationPlanMapper.selectById(1L, 601L)).thenReturn(plan);
 
-        service.markTransferred(claims, 99L, 1L, 501L);
+        plan.setStatus("ACTIVE");
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> service.markTransferred(claims, 99L, 1L, 501L))
+                .isInstanceOf(BusinessException.class);
+        verify(selfReportedMedicationMapper, never()).update(any());
+    }
 
-        assertThat(srm.getStatus()).isEqualTo("TRANSFERRED");
-        assertThat(srm.getTransferredPlanItemId()).isEqualTo(501L);
-        verify(selfReportedMedicationMapper).update(srm);
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = { "WAITING_DOCTOR", "CLOSED", "REJECTED" })
+    void shouldRejectMedicationReviewWhenTheOrderIsReadOnly(String status) {
+        HelpOrder order = accessibleWorkOrder();
+        order.setStatus(status);
+        order.setResponsiblePharmacistId(pharmacist.getId());
+        when(helpOrderMapper.selectById(1L, 99L)).thenReturn(order);
+        BusinessException acknowledgeError = catchThrowableOfType(() -> service.acknowledge(claims, 99L, 1L), BusinessException.class);
+        BusinessException rejectError = catchThrowableOfType(() -> service.reject(claims, 99L, 1L, "reason"), BusinessException.class);
+        assertThat(acknowledgeError).hasMessage("HELP_ORDER_STATUS_CONFLICT");
+        assertThat(rejectError).hasMessage("HELP_ORDER_STATUS_CONFLICT");
+        verify(selfReportedMedicationMapper, never()).update(any());
     }
 
     // ---- helpers ----
+
+    @Test
+    void sourceValidationRejectsDrugMismatchAndDuplicateSource() {
+        SelfReportedMedication source = pendingSrm(1L, 42L, "Drug A");
+        stubAccessibleWorkOrder(source);
+        MedicationPlan plan = new MedicationPlan();
+        plan.setPatientId(42L);
+        MedicationPlanItem item = new MedicationPlanItem();
+        item.setSourceSelfReportedMedicationId(1L);
+        item.setDrugName("Drug B");
+        org.assertj.core.api.Assertions.assertThatThrownBy(() ->
+                service.validateSources(claims, plan, java.util.List.of(item), false))
+                .isInstanceOf(BusinessException.class);
+        item.setDrugName("Drug A");
+        assertThat(service.validateSources(claims, plan, java.util.List.of(item), false)).hasSize(1);
+        org.assertj.core.api.Assertions.assertThatThrownBy(() ->
+                service.validateSources(claims, plan, java.util.List.of(item, item), false))
+                .isInstanceOf(BusinessException.class);
+    }
 
     private void stubAccessibleWorkOrder(SelfReportedMedication srm) {
         srm.setWorkOrderId(99L);
@@ -247,11 +286,27 @@ class AdminSelfReportedMedicationServiceTest {
         when(selfReportedMedicationMapper.selectById(1L, 1L)).thenReturn(srm);
     }
 
+    @Test
+    void failedScreeningBlocksEveryReleaseRoute() {
+        HelpOrder order = accessibleWorkOrder();
+        order.setScreeningStatus("PENDING_RECHECK");
+        when(helpOrderMapper.selectById(1L, 99L)).thenReturn(order);
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> service.acknowledge(claims, 99L, 1L))
+                .hasMessage("DDI_RECHECK_REQUIRED");
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> service.getTransferPrefill(claims, 99L, 1L))
+                .hasMessage("DDI_RECHECK_REQUIRED");
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> service.markTransferred(claims, 99L, 1L, 2L))
+                .hasMessage("DDI_RECHECK_REQUIRED");
+        verifyNoInteractions(selfReportedMedicationMapper);
+    }
+
     private HelpOrder accessibleWorkOrder() {
         HelpOrder order = new HelpOrder();
         order.setId(99L);
+        order.setCategory("NEW_MEDICATION_REVIEW");
         order.setPatientId(42L);
         order.setStatus("SUBMITTED");
+        order.setScreeningStatus("COMPLETED");
         return order;
     }
 

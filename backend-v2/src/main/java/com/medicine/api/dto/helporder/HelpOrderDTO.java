@@ -3,6 +3,22 @@ package com.medicine.api.dto.helporder;
 import java.util.List;
 
 public class HelpOrderDTO {
+    private java.time.LocalDateTime screeningCheckedAt;
+    public java.time.LocalDateTime getScreeningCheckedAt() { return screeningCheckedAt; }
+    public void setScreeningCheckedAt(java.time.LocalDateTime screeningCheckedAt) { this.screeningCheckedAt = screeningCheckedAt; }
+
+    private String screeningRiskLevel;
+    public String getScreeningRiskLevel() { return screeningRiskLevel; }
+    public void setScreeningRiskLevel(String screeningRiskLevel) { this.screeningRiskLevel = screeningRiskLevel; }
+
+    private String screeningStatus;
+    public String getScreeningStatus() { return screeningStatus; }
+    public void setScreeningStatus(String screeningStatus) { this.screeningStatus = screeningStatus; }
+
+    private com.medicine.api.dto.identity.CareOperatorDTO careOperator;
+    public com.medicine.api.dto.identity.CareOperatorDTO getCareOperator() { return careOperator; }
+    public void setCareOperator(com.medicine.api.dto.identity.CareOperatorDTO value) { careOperator = value; }
+
 
     private Long id;
     private String orderNo;
@@ -248,7 +264,23 @@ public class HelpOrderDTO {
         this.patientContext = patientContext;
     }
 
+    public record MedicationContextDTO(Long id, String drugName, String dosage, String frequencyCode,
+                                       String instructions, String status) { }
+
     public static class PatientContextDTO {
+        private java.util.List<com.medicine.api.dto.ddi.AdminDdiRiskCardDTO> medicationRiskCards = java.util.List.of();
+        private String medicationRiskCheckedAt;
+        public java.util.List<com.medicine.api.dto.ddi.AdminDdiRiskCardDTO> getMedicationRiskCards() { return medicationRiskCards; }
+        public void setMedicationRiskCards(java.util.List<com.medicine.api.dto.ddi.AdminDdiRiskCardDTO> value) { medicationRiskCards = value; }
+        public String getMedicationRiskCheckedAt() { return medicationRiskCheckedAt; }
+        public void setMedicationRiskCheckedAt(String value) { medicationRiskCheckedAt = value; }
+        private java.util.List<MedicationContextDTO> activePlanItems = java.util.List.of();
+        private java.util.List<MedicationContextDTO> selfReportedMedications = java.util.List.of();
+
+        public java.util.List<MedicationContextDTO> getActivePlanItems() { return activePlanItems; }
+        public void setActivePlanItems(java.util.List<MedicationContextDTO> value) { activePlanItems = value; }
+        public java.util.List<MedicationContextDTO> getSelfReportedMedications() { return selfReportedMedications; }
+        public void setSelfReportedMedications(java.util.List<MedicationContextDTO> value) { selfReportedMedications = value; }
         private String name;
         private String gender;
         private Integer age;

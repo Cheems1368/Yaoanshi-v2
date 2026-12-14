@@ -66,11 +66,16 @@ public class JwtTokenService {
             List<String> roles,
             String effectiveRole
     ) {
+        return generateProfessionalAccessToken(subject, userId, tenantId, displayName, roles, effectiveRole, null);
+    }
+
+    public String generateProfessionalAccessToken(String subject, Long userId, Long tenantId, String displayName,
+                                                   List<String> roles, String effectiveRole, String sessionId) {
         return generateToken(
                 subject,
                 "admin",
                 "PROFESSIONAL",
-                null,
+                sessionId,
                 userId,
                 tenantId,
                 displayName,
@@ -98,11 +103,16 @@ public class JwtTokenService {
             List<String> roles,
             String effectiveRole
     ) {
+        return generateProfessionalRefreshToken(subject, userId, tenantId, displayName, roles, effectiveRole, null);
+    }
+
+    public String generateProfessionalRefreshToken(String subject, Long userId, Long tenantId, String displayName,
+                                                    List<String> roles, String effectiveRole, String sessionId) {
         return generateToken(
                 subject,
                 "admin",
                 "PROFESSIONAL",
-                null,
+                sessionId,
                 userId,
                 tenantId,
                 displayName,

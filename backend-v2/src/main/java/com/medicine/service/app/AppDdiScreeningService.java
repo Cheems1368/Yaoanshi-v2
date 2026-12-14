@@ -111,7 +111,7 @@ public class AppDdiScreeningService {
                 healthProfile,
                 normalizedNewDrugs,
                 backgroundDrugNames,
-                false
+                false, false
         );
 
         List<AppDdiAlert> alerts = hits.stream()
@@ -123,16 +123,68 @@ public class AppDdiScreeningService {
         return result;
     }
 
+    @org.springframework.transaction.annotation.Transactional(
+            propagation = org.springframework.transaction.annotation.Propagation.REQUIRES_NEW, readOnly = true, timeout = 4)
+    public AppDdiScreenResult screenBatch(Long tenantId, Patient patient, List<String> names, Long orderId) {
+        List<String> batch = normalizeDrugNames(names);
+        if (batch.isEmpty()) throw new BusinessException(400, "BAD_REQUEST");
+        Map<String, Set<String>> sources = new LinkedHashMap<>();
+        batch.forEach(name -> addSource(sources, name, "BATCH"));
+        MedicationPlan plan = medicationPlanMapper.selectActiveByPatientId(tenantId, patient.getId());
+        if (plan != null) {
+            medicationPlanItemMapper.selectByPlanId(tenantId, plan.getId())
+                    .forEach(item -> addSource(sources, item.getDrugName(), "PLAN"));
+        }
+        for (var row : selfReportedMedicationMapper.selectByPatientId(tenantId, patient.getId())) {
+            if (orderId != null && orderId.equals(row.getWorkOrderId())) continue;
+            if ("ACTIVE".equals(row.getStatus()) || "PENDING".equals(row.getStatus())) {
+                addSource(sources, row.getDrugName(), row.getStatus());
+            }
+        }
+        var profile = patientHealthProfileMapper.selectByPatientId(tenantId, patient.getId());
+        var hits = collectScreeningHits(tenantId, patient, profile, batch, new ArrayList<>(sources.keySet()), false, true);
+        List<AppDdiAlert> alerts = new ArrayList<>();
+        List<AdminDdiRiskCardDTO> cards = new ArrayList<>();
+        for (var hit : hits) {
+            if (severityRank(hit.severity()) > 1) continue;
+            var alert = toAppAlert(hit);
+            var card = toAdminRiskCard(hit);
+            Set<String> origins = new LinkedHashSet<>();
+            if (hit.interactionRule() != null) {
+                origins.addAll(sources.get(normalizeText(hit.appDrugA())));
+                card.setDrugA(hit.appDrugA());
+                card.setDrugB(hit.appDrugB());
+            }
+            origins.addAll(sources.get(normalizeText(hit.appDrugB())));
+            card.setCardKey(card.getCardKey() + "|" + normalizeText(hit.appDrugA()) + "|" + normalizeText(hit.appDrugB()));
+            card.setSources(origins);
+            alert.setSources(origins);
+            alert.setRuleCode(card.getRuleCode());
+            alerts.add(alert);
+            cards.add(card);
+        }
+        AppDdiScreenResult result = new AppDdiScreenResult();
+        result.setAlerts(alerts);
+        result.setCards(cards);
+        return result;
+    }
+
+    private void addSource(Map<String, Set<String>> sources, String name, String source) {
+        if (StringUtils.hasText(name)) {
+            sources.computeIfAbsent(normalizeText(name), key -> new LinkedHashSet<>()).add(source);
+        }
+    }
+
     private List<ScreeningHit> collectScreeningHits(
             Long tenantId,
             Patient patient,
             PatientHealthProfile healthProfile,
             List<String> subjectDrugNames,
             List<String> backgroundDrugNames,
-            boolean includeOtherSubjectDrugs
+            boolean includeOtherSubjectDrugs, boolean selfReport
     ) {
         List<ScreeningHit> hits = new ArrayList<>();
-        Set<String> dedupeKeys = new LinkedHashSet<>();
+        Set<List<String>> dedupeKeys = new LinkedHashSet<>();
         List<DdiRule> interactionRules = ddiRuleMapper.selectActiveRules(tenantId).stream()
                 .filter(rule -> isPatientFacingSeverity(rule.getSeverity()))
                 .toList();
@@ -153,12 +205,18 @@ public class AppDdiScreeningService {
             effectiveBackgrounds.addAll(backgroundDrugNames);
 
             for (String backgroundDrug : effectiveBackgrounds) {
+                if (selfReport && normalizeText(subjectDrug).equals(normalizeText(backgroundDrug))) continue;
                 for (DdiRule rule : interactionRules) {
                     if (!matchesInteraction(rule, backgroundDrug, subjectDrug)) {
                         continue;
                     }
                     ScreeningHit hit = ScreeningHit.forInteraction(rule, backgroundDrug, subjectDrug);
-                    if (dedupeKeys.add(hit.dedupeKey())) {
+                    String left = normalizeText(subjectDrug);
+                    String right = normalizeText(backgroundDrug);
+                    List<String> key = !selfReport ? List.of(hit.dedupeKey())
+                            : left.compareTo(right) < 0 ? List.of(hit.dedupeKey(), left, right)
+                            : List.of(hit.dedupeKey(), right, left);
+                    if (dedupeKeys.add(key)) {
                         hits.add(hit);
                     }
                 }
@@ -171,7 +229,7 @@ public class AppDdiScreeningService {
                     continue;
                 }
                 ScreeningHit hit = ScreeningHit.forContraindication(rule, drug);
-                if (dedupeKeys.add(hit.dedupeKey())) {
+                if (dedupeKeys.add(List.of(hit.dedupeKey(), selfReport ? normalizeText(drug) : ""))) {
                     hits.add(hit);
                 }
             }
@@ -313,7 +371,7 @@ public class AppDdiScreeningService {
                 healthProfile,
                 normalizedPlanDrugs,
                 selfReportedDrugNames,
-                true
+                true, false
         );
 
         AppDdiScreenResult result = new AppDdiScreenResult();
@@ -322,6 +380,15 @@ public class AppDdiScreeningService {
     }
 
     public AdminDdiScreenResult screenPlanDrugsDetailed(Long patientId, List<String> planDrugNames) {
+        return screenPlanDrugsDetailed(DEFAULT_TENANT_ID, patientId, planDrugNames);
+    }
+
+    public AdminDdiScreenResult screenPlanDrugsDetailed(Long tenantId, Long patientId, List<String> planDrugNames) {
+        return screenPlanDrugsDetailed(tenantId, patientId, planDrugNames, Set.of());
+    }
+
+    public AdminDdiScreenResult screenPlanDrugsDetailed(Long tenantId, Long patientId, List<String> planDrugNames,
+                                                       Set<Long> transferredSources) {
         List<String> normalizedPlanDrugs = normalizeDrugNames(planDrugNames);
         AdminDdiScreenResult result = new AdminDdiScreenResult();
         if (normalizedPlanDrugs.isEmpty()) {
@@ -330,24 +397,25 @@ public class AppDdiScreeningService {
         }
 
         List<SelfReportedMedication> activeSelfReported =
-                selfReportedMedicationMapper.selectActiveByPatientId(DEFAULT_TENANT_ID, patientId);
+                selfReportedMedicationMapper.selectActiveByPatientId(tenantId, patientId);
         List<String> selfReportedDrugNames = activeSelfReported.stream()
+                .filter(record -> !transferredSources.contains(record.getId()))
                 .map(SelfReportedMedication::getDrugName)
                 .filter(StringUtils::hasText)
                 .toList();
 
         Patient patient = new Patient();
         patient.setId(patientId);
-        patient.setTenantId(DEFAULT_TENANT_ID);
-        PatientHealthProfile healthProfile = patientHealthProfileMapper.selectByPatientId(DEFAULT_TENANT_ID, patientId);
+        patient.setTenantId(tenantId);
+        PatientHealthProfile healthProfile = patientHealthProfileMapper.selectByPatientId(tenantId, patientId);
 
         List<ScreeningHit> hits = collectScreeningHits(
-                DEFAULT_TENANT_ID,
+                tenantId,
                 patient,
                 healthProfile,
                 normalizedPlanDrugs,
                 selfReportedDrugNames,
-                true
+                true, false
         );
 
         result.setAlerts(hits.stream().map(this::toAdminRiskCard).toList());

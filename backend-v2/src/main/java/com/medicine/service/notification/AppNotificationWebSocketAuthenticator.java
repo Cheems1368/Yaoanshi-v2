@@ -28,8 +28,12 @@ public class AppNotificationWebSocketAuthenticator {
         if (claims == null || claims.isProfessional()) {
             return null;
         }
-        AppPatientService.AccessContext context = appPatientService.requireAccessContext(claims.getSubject());
-        return new SessionTarget("PATIENT", context.patient().getId());
+        try {
+            var account = appPatientService.requireAppAccount(claims.getSubject());
+            return new SessionTarget("APP_ACCOUNT", account.getId());
+        } catch (com.medicine.common.exception.BusinessException ex) {
+            return null;
+        }
     }
 
     public record SessionTarget(String targetType, Long targetId) {

@@ -13,6 +13,23 @@ import java.util.List;
 @Mapper
 public interface NotificationLogMapper {
 
+    @Select("""
+            SELECT COALESCE(MAX(id), 0) FROM notification_log
+            WHERE tenant_id = #{tenantId} AND deleted = 0 AND target_type = 'PHARMACIST'
+              AND (target_id = #{pharmacistId} OR target_id = 0)
+            """)
+    long inboxAnchor(@Param("tenantId") Long tenantId, @Param("pharmacistId") Long pharmacistId);
+
+    @Select("""
+            SELECT * FROM notification_log
+            WHERE tenant_id = #{tenantId} AND deleted = 0 AND target_type = 'PHARMACIST'
+              AND (target_id = #{pharmacistId} OR target_id = 0) AND id > #{afterId}
+              AND business_type IN ('HELP_ORDER_SUBMITTED', 'NEW_MEDICATION_REVIEW', 'HELP_ORDER_PATIENT_REPLY', 'HELP_ORDER_DOCTOR_DECISION')
+            ORDER BY id ASC LIMIT 101
+            """)
+    List<NotificationLog> inbox(@Param("tenantId") Long tenantId, @Param("pharmacistId") Long pharmacistId,
+                                @Param("afterId") long afterId);
+
     @Insert("""
             INSERT INTO notification_log (
                 target_type, target_id, channel, business_type, business_id, scheduled_at, sent_at, delivery_status, failure_code, failure_reason, payload_json,
@@ -89,4 +106,24 @@ public interface NotificationLogMapper {
             WHERE tenant_id = #{tenantId} AND id = #{id} AND deleted = 0
             """)
     int updateDelivery(NotificationLog log);
+
+    String APP_VISIBLE = """
+            n.tenant_id = #{tenantId} AND n.deleted = 0 AND (
+              (n.target_type = 'APP_ACCOUNT' AND n.target_id = #{accountId}
+                AND (n.business_type != 'MEDICATION_FAMILY_REMINDER' OR EXISTS (
+                  SELECT 1 FROM patient_family_binding b JOIN medication_dose_task t ON t.patient_id = b.patient_id AND t.tenant_id = b.tenant_id
+                  WHERE b.tenant_id = n.tenant_id AND b.family_account_id = #{accountId} AND b.status = 'ACTIVE' AND b.deleted = 0
+                    AND b.id = CAST(JSON_UNQUOTE(JSON_EXTRACT(n.payload_json, '$.bindingId')) AS UNSIGNED)
+                    AND t.id = n.business_id AND t.status = 'PENDING' AND t.deleted = 0)))
+              OR (n.target_type = 'PATIENT' AND n.target_id IN (
+                SELECT p.id FROM patient p WHERE p.tenant_id = #{tenantId} AND p.app_account_id = #{accountId} AND p.deleted = 0
+                UNION SELECT b.patient_id FROM patient_family_binding b WHERE b.tenant_id = #{tenantId}
+                  AND b.family_account_id = #{accountId} AND b.status = 'ACTIVE' AND b.deleted = 0)))
+            """;
+
+    @Select("SELECT COALESCE(MAX(n.id), 0) FROM notification_log n WHERE " + APP_VISIBLE)
+    long appAnchor(@Param("tenantId") Long tenantId, @Param("accountId") Long accountId);
+
+    @Select("SELECT n.* FROM notification_log n WHERE " + APP_VISIBLE + " AND n.id > #{afterId} ORDER BY n.id ASC LIMIT 101")
+    List<NotificationLog> appInbox(@Param("tenantId") Long tenantId, @Param("accountId") Long accountId, @Param("afterId") long afterId);
 }

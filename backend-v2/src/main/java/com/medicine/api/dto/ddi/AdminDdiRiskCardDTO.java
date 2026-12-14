@@ -1,6 +1,10 @@
 package com.medicine.api.dto.ddi;
 
 public class AdminDdiRiskCardDTO {
+    private java.util.Set<String> sources;
+    public java.util.Set<String> getSources() { return sources; }
+    public void setSources(java.util.Set<String> sources) { this.sources = sources; }
+
 
     private String cardKey;
     private Long ruleId;

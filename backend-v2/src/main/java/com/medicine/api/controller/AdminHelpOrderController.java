@@ -119,6 +119,11 @@ public class AdminHelpOrderController {
         return CommonResult.ok(voiceTranscriptionService.transcribeForAdmin((JwtClaims) authentication.getDetails(), id, attachmentId));
     }
 
+    @PostMapping("/{id}/self-reported-medications/rescreen")
+    public CommonResult<String> rescreen(@PathVariable("id") Long id, Authentication authentication) {
+        return CommonResult.ok(adminSelfReportedMedicationService.rescreen((JwtClaims) authentication.getDetails(), id));
+    }
+
     @GetMapping("/{id}/self-reported-medications")
     public CommonResult<List<SelfReportedMedicationDTO>> listSelfReportedMedications(
             @PathVariable("id") Long id,

@@ -38,6 +38,7 @@ class AdminNotificationRealtimeServiceTest {
         realtimeService.register(doctorSession, "DOCTOR", 2L);
 
         NotificationLog log = new NotificationLog();
+        log.setId(101L);
         log.setTargetType("PHARMACIST");
         log.setTargetId(0L);
         log.setBusinessType("HELP_ORDER_SUBMITTED");
@@ -52,6 +53,7 @@ class AdminNotificationRealtimeServiceTest {
         verify(pharmacistSession).sendMessage(messageCaptor.capture());
         verify(doctorSession, never()).sendMessage(any(TextMessage.class));
         assertThat(messageCaptor.getValue().getPayload()).contains("HELP_ORDER_SUBMITTED");
+        assertThat(messageCaptor.getValue().getPayload()).contains("\"notificationId\":101");
         assertThat(messageCaptor.getValue().getPayload()).contains("HO-9001");
     }
 }

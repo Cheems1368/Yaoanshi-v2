@@ -110,14 +110,20 @@ public interface MedicationDoseTaskMapper {
                 update_time = #{updateTime}
             WHERE tenant_id = #{tenantId}
               AND plan_id = #{planId}
-              AND task_date >= #{fromDate}
-              AND deleted = 0
+              AND patient_id = #{patientId}
+              AND scheduled_at >= #{updateTime}
+              AND status = 'PENDING' AND notification_status = 'PENDING'
+              AND last_effective_checkin_id IS NULL AND deleted = 0
+              AND NOT EXISTS (
+                  SELECT 1 FROM medication_checkin_record r
+                  WHERE r.tenant_id = #{tenantId} AND r.dose_task_id = medication_dose_task.id
+                    AND r.deleted = 0 AND r.is_effective = 1
+              )
             """)
-    int softDeleteFutureTasks(
-            @Param("tenantId") Long tenantId,
-            @Param("planId") Long planId,
-            @Param("fromDate") LocalDate fromDate,
-            @Param("updater") String updater,
-            @Param("updateTime") LocalDateTime updateTime
-    );
+    int softDeleteFutureTasks(@Param("tenantId") Long tenantId, @Param("patientId") Long patientId,
+                              @Param("planId") Long planId, @Param("updater") String updater,
+                              @Param("updateTime") LocalDateTime updateTime);
+
+    @Select("SELECT * FROM medication_dose_task WHERE tenant_id = #{tenantId} AND id = #{id} AND deleted = 0 FOR UPDATE")
+    MedicationDoseTask selectByIdForUpdate(@Param("tenantId") Long tenantId, @Param("id") Long id);
 }

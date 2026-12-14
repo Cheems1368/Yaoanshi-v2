@@ -1,5 +1,6 @@
 package com.medicine.service.app;
 
+import com.medicine.api.dto.ddi.AppDdiScreenResult;
 import com.medicine.api.dto.medication.SelfReportedMedicationCreateRequest;
 import com.medicine.api.dto.medication.SelfReportedMedicationDTO;
 import com.medicine.common.exception.BusinessException;
@@ -14,17 +15,22 @@ import com.medicine.repository.medication.SelfReportedMedicationMapper;
 import com.medicine.service.auth.AppPatientService;
 import com.medicine.service.notification.NotificationDispatchService;
 import org.springframework.stereotype.Service;
+import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
-import java.util.Map;
 import java.util.concurrent.ThreadLocalRandom;
 
 @Service
 public class AppSelfReportedMedicationService {
+
+    private final SelfReportScreening screening;
+    private final ApplicationEventPublisher events;
+    private final CareOperationService careOperations;
 
     private static final long DEFAULT_TENANT_ID = 1L;
     private static final String OPERATOR_TAG = "app-self-report";
@@ -32,44 +38,59 @@ public class AppSelfReportedMedicationService {
     private final SelfReportedMedicationMapper selfReportedMedicationMapper;
     private final HelpOrderMapper helpOrderMapper;
     private final HelpOrderEventMapper helpOrderEventMapper;
-    private final NotificationDispatchService notificationDispatchService;
     private final AppPatientService appPatientService;
 
     public AppSelfReportedMedicationService(
+            CareOperationService careOperations,
             SelfReportedMedicationMapper selfReportedMedicationMapper,
             HelpOrderMapper helpOrderMapper,
             HelpOrderEventMapper helpOrderEventMapper,
-            NotificationDispatchService notificationDispatchService,
+            SelfReportScreening screening,
+            ApplicationEventPublisher events,
             AppPatientService appPatientService
     ) {
+        this.careOperations = careOperations;
         this.selfReportedMedicationMapper = selfReportedMedicationMapper;
         this.helpOrderMapper = helpOrderMapper;
         this.helpOrderEventMapper = helpOrderEventMapper;
-        this.notificationDispatchService = notificationDispatchService;
+        this.screening = screening;
+        this.events = events;
         this.appPatientService = appPatientService;
     }
 
-    /**
-     * Creates one or more self-reported medication records (one per drug entry) and a single
-     * NEW_MEDICATION_REVIEW work order covering all of them. The work order priority is URGENT
-     * if any HIGH-severity DDI alert was detected (caller is responsible for screening before
-     * calling this method and passing the resolved priority).
-     */
-    @Transactional
-    public List<SelfReportedMedicationDTO> create(
-            String subject,
-            SelfReportedMedicationCreateRequest request,
-            String resolvedPriority
-    ) {
+    public record Submission(List<SelfReportedMedicationDTO> rows, AppDdiScreenResult confirmation) {}
+
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public Submission create(String subject, SelfReportedMedicationCreateRequest request) {
         AppPatientService.AccessContext context = appPatientService.requireAccessContext(subject);
         Patient patient = context.patient();
         LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
 
-        if (request == null || request.getDrugs() == null || request.getDrugs().isEmpty()) {
+        if (request == null || request.getDrugs() == null || request.getDrugs().isEmpty()
+                || request.getDrugs().stream().anyMatch(d -> d == null || !StringUtils.hasText(d.getDrugName()))) {
             throw new BusinessException(400, "BAD_REQUEST");
         }
 
-        // 1. Create a single work order for this batch submission
+        Long tenant = patient.getTenantId() == null ? DEFAULT_TENANT_ID : patient.getTenantId();
+        helpOrderMapper.lockPatient(tenant, patient.getId());
+        var names = request.getDrugs().stream().map(d -> d.getDrugName().trim()).toList();
+        String token = request.getConfirmationToken();
+        String hash = StringUtils.hasText(token) ? screening.digest("replay", patient, token) : null;
+        if (hash != null) {
+            Long prior = helpOrderMapper.confirmedOrder(tenant, hash);
+            if (prior != null) {
+                var rows = selfReportedMedicationMapper.selectByWorkOrderId(tenant, prior);
+                if (!names.equals(rows.stream().map(SelfReportedMedication::getDrugName).toList())) {
+                    throw new BusinessException(409, "DDI_CONFIRMATION_ALREADY_USED");
+                }
+                return new Submission(rows.stream().map(this::toDto).toList(), null);
+            }
+        }
+        var result = screening.evaluate(tenant, patient, names, null);
+        if (result != null && !result.getAlerts().isEmpty() && !screening.confirmed(patient, names, result, token)) {
+            screening.issue(patient, names, result);
+            return new Submission(List.of(), result);
+        }
         HelpOrder order = new HelpOrder();
         order.setOrderNo(generateOrderNo());
         order.setPatientId(patient.getId());
@@ -79,7 +100,8 @@ public class AppSelfReportedMedicationService {
         order.setTitle(buildTitle(request));
         order.setDescription(StringUtils.hasText(request.getNotes()) ? request.getNotes().trim() : null);
         order.setStatus("SUBMITTED");
-        order.setPriority(StringUtils.hasText(resolvedPriority) ? resolvedPriority.toUpperCase() : "NORMAL");
+        order.setConfirmationHash(hash);
+        screening.apply(order, result, now);
         order.setRequiresOfflineEmergency(false);
         order.setCurrentHandlerType(null);
         order.setCurrentHandlerId(null);
@@ -90,24 +112,15 @@ public class AppSelfReportedMedicationService {
         order.setRejectReason(null);
         order.setServiceNotice(null);
         applyAudit(order, OPERATOR_TAG, now);
+        order.setTenantId(tenant);
         helpOrderMapper.insert(order);
+        careOperations.record(context, "HELP_ORDER", order.getId());
 
-        appendEvent(order.getId(), "SUBMITTED", null, "SUBMITTED",
+        appendEvent(context, order.getId(), "SUBMITTED", null, "SUBMITTED",
                 context.operatorType(), context.appAccount().getId(), order.getDescription(), now);
-
-        notificationDispatchService.createAndDispatch(
-                DEFAULT_TENANT_ID, OPERATOR_TAG,
-                "PHARMACIST", patient.getBoundByPharmacistId(),
-                "NEW_MEDICATION_REVIEW", order.getId(),
-                Map.of("orderNo", order.getOrderNo(),
-                        "patientId", patient.getId(),
-                        "drugCount", request.getDrugs().size()),
-                now
-        );
 
         // 2. Create one self_reported_medication record per drug
         List<SelfReportedMedication> created = request.getDrugs().stream()
-                .filter(d -> StringUtils.hasText(d.getDrugName()))
                 .map(entry -> {
                     SelfReportedMedication srm = new SelfReportedMedication();
                     srm.setPatientId(patient.getId());
@@ -119,27 +132,34 @@ public class AppSelfReportedMedicationService {
                     srm.setOperatorAccountId(context.appAccount().getId());
                     srm.setWorkOrderId(order.getId());
                     applyAudit(srm, OPERATOR_TAG, now);
+                    srm.setTenantId(tenant);
                     selfReportedMedicationMapper.insert(srm);
+                    careOperations.record(context, "SELF_MEDICATION", srm.getId());
                     return srm;
                 })
                 .toList();
 
-        return created.stream().map(this::toDto).toList();
+        events.publishEvent(new NotificationDispatchService.NewReview(tenant, patient.getBoundByPharmacistId(),
+                order.getId(), order.getOrderNo(), patient.getId(), created.size(), now));
+        return new Submission(created.stream().map(row -> toDto(row, order)).toList(), null);
     }
 
     public List<SelfReportedMedicationDTO> list(String subject) {
         AppPatientService.AccessContext context = appPatientService.requireAccessContext(subject);
+        Long tenant = context.patient().getTenantId() == null ? DEFAULT_TENANT_ID : context.patient().getTenantId();
         return selfReportedMedicationMapper
-                .selectByPatientId(DEFAULT_TENANT_ID, context.patient().getId())
+                .selectByPatientId(tenant, context.patient().getId())
                 .stream()
                 .map(this::toDto)
                 .toList();
     }
 
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public void withdraw(String subject, Long id) {
         AppPatientService.AccessContext context = appPatientService.requireAccessContext(subject);
-        SelfReportedMedication srm = selfReportedMedicationMapper.selectById(DEFAULT_TENANT_ID, id);
+        Long tenant = context.patient().getTenantId() == null ? DEFAULT_TENANT_ID : context.patient().getTenantId();
+        helpOrderMapper.lockReportOrder(tenant, context.patient().getId(), id);
+        SelfReportedMedication srm = selfReportedMedicationMapper.selectById(tenant, id);
         if (srm == null || !context.patient().getId().equals(srm.getPatientId())) {
             throw new BusinessException(ErrorCode.HELP_ORDER_NOT_FOUND.getCode(), ErrorCode.HELP_ORDER_NOT_FOUND.getMessage());
         }
@@ -147,31 +167,35 @@ public class AppSelfReportedMedicationService {
             throw new BusinessException(400, "SELF_REPORT_NOT_WITHDRAWABLE");
         }
         LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
-        selfReportedMedicationMapper.softDelete(DEFAULT_TENANT_ID, id, OPERATOR_TAG, now);
+        selfReportedMedicationMapper.softDelete(tenant, id, OPERATOR_TAG, now);
+        careOperations.record(context, "SELF_MEDICATION", id);
 
         // Auto-close the work order if all medications in the batch are now withdrawn/deleted
         if (srm.getWorkOrderId() != null) {
-            int remaining = selfReportedMedicationMapper.countActiveByWorkOrderId(DEFAULT_TENANT_ID, srm.getWorkOrderId());
+            int remaining = selfReportedMedicationMapper.countActiveByWorkOrderId(tenant, srm.getWorkOrderId());
             if (remaining == 0) {
-                HelpOrder order = helpOrderMapper.selectById(DEFAULT_TENANT_ID, srm.getWorkOrderId());
-                if (order != null && "SUBMITTED".equals(order.getStatus())) {
+                HelpOrder order = helpOrderMapper.selectById(tenant, srm.getWorkOrderId());
+                if (order != null && ("SUBMITTED".equals(order.getStatus()) || "PHARMACIST_IN_PROGRESS".equals(order.getStatus()))) {
+                    String previous = order.getStatus();
                     order.setStatus("CLOSED");
                     order.setClosedAt(now);
                     order.setRejectReason("患者已撤回全部自报药物");
                     order.setUpdater(OPERATOR_TAG);
                     order.setUpdateTime(now);
                     helpOrderMapper.updateState(order);
-                    appendEvent(order.getId(), "CLOSED", "SUBMITTED", "CLOSED",
+                    appendEvent(context, order.getId(), "CLOSED", previous, "CLOSED",
                             context.operatorType(), context.appAccount().getId(), "患者已撤回全部自报药物", now);
                 }
             }
         }
     }
 
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public void stop(String subject, Long id) {
         AppPatientService.AccessContext context = appPatientService.requireAccessContext(subject);
-        SelfReportedMedication srm = selfReportedMedicationMapper.selectById(DEFAULT_TENANT_ID, id);
+        Long tenant = context.patient().getTenantId() == null ? DEFAULT_TENANT_ID : context.patient().getTenantId();
+        helpOrderMapper.lockReportOrder(tenant, context.patient().getId(), id);
+        SelfReportedMedication srm = selfReportedMedicationMapper.selectById(tenant, id);
         if (srm == null || !context.patient().getId().equals(srm.getPatientId())) {
             throw new BusinessException(ErrorCode.HELP_ORDER_NOT_FOUND.getCode(), ErrorCode.HELP_ORDER_NOT_FOUND.getMessage());
         }
@@ -183,10 +207,22 @@ public class AppSelfReportedMedicationService {
         srm.setUpdater(OPERATOR_TAG);
         srm.setUpdateTime(now);
         selfReportedMedicationMapper.update(srm);
+        careOperations.record(context, "SELF_MEDICATION", id);
     }
 
     private SelfReportedMedicationDTO toDto(SelfReportedMedication srm) {
+        HelpOrder order = srm.getWorkOrderId() == null ? null : helpOrderMapper.selectById(srm.getTenantId(), srm.getWorkOrderId());
+        return toDto(srm, order);
+    }
+
+    private SelfReportedMedicationDTO toDto(SelfReportedMedication srm, HelpOrder order) {
         SelfReportedMedicationDTO dto = new SelfReportedMedicationDTO();
+        if (order != null) {
+            dto.setScreeningStatus(order.getScreeningStatus());
+            dto.setScreeningRiskLevel(order.getScreeningRiskLevel());
+            dto.setScreeningCheckedAt(order.getScreeningCheckedAt());
+        }
+        dto.setCareOperator(careOperations.latest("SELF_MEDICATION", srm.getId()));
         dto.setId(srm.getId());
         dto.setPatientId(srm.getPatientId());
         dto.setDrugName(srm.getDrugName());
@@ -207,8 +243,7 @@ public class AppSelfReportedMedicationService {
         }
         return "新增自报药物（" + request.getDrugs().size() + "种）：" +
                 request.getDrugs().stream()
-                        .filter(d -> StringUtils.hasText(d.getDrugName()))
-                        .map(d -> d.getDrugName().trim())
+                                .map(d -> d.getDrugName().trim())
                         .limit(3)
                         .reduce((a, b) -> a + "、" + b)
                         .orElse("");
@@ -218,7 +253,7 @@ public class AppSelfReportedMedicationService {
         return "NMR" + System.currentTimeMillis() + ThreadLocalRandom.current().nextInt(100, 1000);
     }
 
-    private void appendEvent(Long helpOrderId, String eventType, String fromStatus, String toStatus,
+    private void appendEvent(AppPatientService.AccessContext context, Long helpOrderId, String eventType, String fromStatus, String toStatus,
                               String operatorType, Long operatorId, String content, LocalDateTime now) {
         HelpOrderEvent event = new HelpOrderEvent();
         event.setHelpOrderId(helpOrderId);
@@ -231,7 +266,9 @@ public class AppSelfReportedMedicationService {
         event.setAttachmentFileAssetId(null);
         event.setMetadataJson(null);
         applyAudit(event, OPERATOR_TAG, now);
+        if (context.patient().getTenantId() != null) event.setTenantId(context.patient().getTenantId());
         helpOrderEventMapper.insert(event);
+        careOperations.record(context, "HELP_EVENT", event.getId());
     }
 
     private void applyAudit(com.medicine.domain.common.BaseEntity entity, String operator, LocalDateTime now) {
