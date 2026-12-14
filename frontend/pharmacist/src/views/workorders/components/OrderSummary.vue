@@ -11,9 +11,7 @@
           <el-tag :type="statusTagType(detail.status)" effect="plain">
             {{ statusText(detail.status, role) }}
           </el-tag>
-          <el-tag v-if="detail.priority === 'URGENT'" type="danger" size="small" effect="plain">
-            紧急
-          </el-tag>
+          <OrderPriority :order="detail" />
         </div>
         <span>当前处理：{{ detail.currentHandlerName || '待分配' }}</span>
         <span>医生：{{ detail.assignedDoctorName || '未升级' }}</span>
@@ -27,6 +25,7 @@
 </template>
 
 <script setup>
+import OrderPriority from './OrderPriority.vue'
 import { statusTagType, statusText, categoryText } from '../composables/useWorkOrders'
 
 defineProps({

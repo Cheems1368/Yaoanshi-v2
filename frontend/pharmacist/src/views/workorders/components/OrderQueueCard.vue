@@ -13,9 +13,7 @@
     <div class="queue-card__footer">
       <span class="queue-card__time">{{ relativeTime(order.createdAt) }}</span>
       <div class="queue-card__badges">
-        <el-tag v-if="order.priority === 'URGENT'" type="danger" size="small" effect="plain">
-          紧急
-        </el-tag>
+        <OrderPriority :order="order" />
         <span v-if="hasNewReply" class="queue-card__dot" />
       </div>
     </div>
@@ -23,6 +21,7 @@
 </template>
 
 <script setup>
+import OrderPriority from './OrderPriority.vue'
 import { statusTagType, statusText, relativeTime } from '../composables/useWorkOrders'
 
 defineProps({

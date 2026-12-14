@@ -28,10 +28,11 @@ export function getMedicationPlan(id) {
   })
 }
 
-export function activateMedicationPlan(id) {
+export function activateMedicationPlan(id, dosageConfirmations = [], expectedActivePlanId = null) {
   return request({
     baseURL: backendV2BaseUrl,
     url: `/admin-api/medication-plans/${id}/activate`,
+    data: { dosageConfirmations, expectedActivePlanId },
     method: 'post'
   })
 }

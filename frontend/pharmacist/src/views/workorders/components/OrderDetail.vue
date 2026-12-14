@@ -23,6 +23,9 @@
         v-if="detail.category === 'NEW_MEDICATION_REVIEW'"
         :order-id="detail.id"
         :patient-id="detail.patientId"
+        @pending="pendingRows = $event"
+        :detail="detail"
+        :readonly="!['SUBMITTED', 'PHARMACIST_IN_PROGRESS'].includes(detail.status)"
         @refresh="$emit('refresh', detail.id)"
       />
 
@@ -37,6 +40,7 @@
         :detail="detail"
         :role="role"
         :draft="draft"
+        :pending-rows="pendingRows"
         @claim="$emit('claim', detail.id)"
         @reply="$emit('reply', detail.id, $event)"
         @escalate="$emit('escalate', detail.id, $event)"
@@ -49,11 +53,14 @@
 </template>
 
 <script setup>
+import { ref } from 'vue'
 import { Document } from '@element-plus/icons-vue'
 import OrderSummary from './OrderSummary.vue'
 import OrderTimeline from './OrderTimeline.vue'
 import OrderActionBar from './OrderActionBar.vue'
 import SelfReportedMedicationsPanel from './SelfReportedMedicationsPanel.vue'
+
+const pendingRows = ref(true)
 
 defineProps({
   orderId: { type: [Number, String], default: null },

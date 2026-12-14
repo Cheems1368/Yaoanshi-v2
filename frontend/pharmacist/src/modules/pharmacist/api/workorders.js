@@ -112,3 +112,11 @@ export function markSelfReportedMedicationTransferred(workOrderId, srmId, planIt
     params: { planItemId }
   })
 }
+
+export function rescreenSelfReport(id) {
+  return request({
+    baseURL: backendV2BaseUrl,
+    url: `/admin-api/help-orders/${id}/self-reported-medications/rescreen`,
+    method: 'post'
+  })
+}

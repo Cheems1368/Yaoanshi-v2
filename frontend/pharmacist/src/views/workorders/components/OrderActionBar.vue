@@ -83,6 +83,7 @@ import { computed, nextTick, ref, watch } from 'vue'
 const props = defineProps({
   detail: { type: Object, required: true },
   role: { type: String, default: 'pharmacist' },
+  pendingRows: Boolean,
   draft: { type: Object, default: null }
 })
 
@@ -136,14 +137,16 @@ const showReply = computed(() => {
   return ['WAITING_DOCTOR', 'DOCTOR_IN_PROGRESS'].includes(status.value)
 })
 const showEscalate = computed(() =>
-  isPharmacist.value && ['SUBMITTED', 'PHARMACIST_IN_PROGRESS'].includes(status.value)
+  isPharmacist.value && props.detail.category !== 'NEW_MEDICATION_REVIEW' && ['SUBMITTED', 'PHARMACIST_IN_PROGRESS'].includes(status.value)
 )
 const showReject = computed(() => {
   if (isPharmacist.value) return status.value === 'PHARMACIST_IN_PROGRESS'
+    && !(props.detail.category === 'NEW_MEDICATION_REVIEW' && props.pendingRows)
   return ['WAITING_DOCTOR', 'DOCTOR_IN_PROGRESS'].includes(status.value)
 })
 const showClose = computed(() => {
   if (isPharmacist.value) return status.value === 'PHARMACIST_IN_PROGRESS'
+    && !(props.detail.category === 'NEW_MEDICATION_REVIEW' && props.pendingRows)
   return ['WAITING_DOCTOR', 'DOCTOR_IN_PROGRESS'].includes(status.value)
 })
 const hasActions = computed(() =>

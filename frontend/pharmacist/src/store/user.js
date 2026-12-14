@@ -236,6 +236,7 @@ export const useUserStore = defineStore('user', () => {
     setToken,
     refreshAccessToken,
     restoreSession,
+    clearAuthState,
     setUserInfo,
     loginAction,
     logoutAction,

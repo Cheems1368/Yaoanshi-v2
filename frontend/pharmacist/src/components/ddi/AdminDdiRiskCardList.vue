@@ -37,6 +37,10 @@
         <strong>{{ alert.drugA }} + {{ alert.drugB }}</strong>
       </div>
 
+      <p v-if="alert.sources?.length">
+        来源：{{ alert.sources.map(s => sourceNames[s]).join('、') }}
+        <span v-if="alert.sources.includes('PENDING')">（待审核药物尚未经药师确认）</span>
+      </p>
       <div class="ddi-risk-card__subhead">
         <div class="ddi-risk-card__meta">
           <span v-if="alert.ruleCode" class="ddi-risk-card__meta-item ddi-risk-card__meta-item--code">
@@ -108,6 +112,7 @@
 </template>
 
 <script setup>
+const sourceNames = { BATCH: '本次新增', PLAN: '正式计划', ACTIVE: '已确认自报', PENDING: '待审核自报' }
 import { ArrowDown, ArrowUp } from '@element-plus/icons-vue'
 
 const props = defineProps({

@@ -11,7 +11,7 @@
       >
         <strong>{{ eventText(event.eventType) }}</strong>
         <p class="timeline-operator">{{ event.operatorName || event.operatorType }}</p>
-        <p v-if="event.content" class="timeline-content">{{ event.content }}</p>
+        <p v-if="event.content" class="timeline-content">{{ eventContent(event) }}</p>
         <div v-if="event.attachments?.length" class="timeline-attachments">
           <template v-for="attachment in event.attachments" :key="attachment.fileAssetId">
             <a
@@ -55,7 +55,7 @@
 <script setup>
 import { ref } from 'vue'
 import { ElMessage } from 'element-plus'
-import { eventText, formatDate } from '../composables/useWorkOrders'
+import { eventContent, eventText, formatDate } from '../composables/useWorkOrders'
 import { transcribeWorkOrderAttachment } from '@/modules/pharmacist/api/workorders'
 
 const props = defineProps({

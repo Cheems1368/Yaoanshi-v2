@@ -29,12 +29,14 @@ const CATEGORY_TEXT = {
 }
 
 const EVENT_TEXT = {
+  DDI_RESCREEN: '药师重新筛查',
   SUBMITTED: '患者提交',
   PATIENT_REPLY: '患者追问',
   ASSIGNED: '药师认领',
   PHARMACIST_REPLY: '药师回复',
   ESCALATED_TO_DOCTOR: '升级医生',
   DOCTOR_REPLY: '医生回复',
+  DOCTOR_DECISION: '医生结论',
   REJECTED: '工单驳回',
   CLOSED: '工单关闭'
 }
@@ -53,6 +55,11 @@ export function statusText(status, role = 'pharmacist') {
 
 export function categoryText(category) {
   return CATEGORY_TEXT[category] || category
+}
+
+export function eventContent(event) {
+  if (event.eventType !== 'DDI_RESCREEN') return event.content
+  return event.content === 'COMPLETED' ? '筛查已完成' : '筛查未完成，等待复核'
 }
 
 export function eventText(eventType) {

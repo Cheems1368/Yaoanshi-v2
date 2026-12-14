@@ -1,0 +1,7 @@
+{
+  "appId": "com.yaoanshi.pharmacist",
+  "appName": "药按时药师端",
+  "webDir": "dist",
+  "loggingBehavior": "none",
+  "server": { "hostname": "127.0.0.1", "androidScheme": "http" }
+}

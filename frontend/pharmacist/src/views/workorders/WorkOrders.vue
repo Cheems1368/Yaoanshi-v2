@@ -42,7 +42,7 @@
           @reject="handleReject"
           @close="handleClose"
           @save-draft="handleSaveDraft"
-          @refresh="selectOrder"
+          @refresh="id => { selectOrder(id); loadOrders() }"
         />
       </div>
     </div>

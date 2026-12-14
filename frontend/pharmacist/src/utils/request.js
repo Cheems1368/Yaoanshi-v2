@@ -2,6 +2,7 @@ import axios from 'axios'
 import { ElMessage } from 'element-plus'
 import { useUserStore } from '@/store/user'
 import { API_SUCCESS_CODES } from '@/utils/constants'
+import { isNative, nativeRequest } from '@/utils/native'
 
 const DEFAULT_ERROR_MESSAGE = '请求失败'
 
@@ -51,7 +52,7 @@ service.interceptors.response.use(
     }
 
     ElMessage.error(message)
-    return Promise.reject(new Error(message))
+    return Promise.reject(Object.assign(new Error(message), { code, response }))
   },
   async (error) => {
     const status = error.response?.status
@@ -94,4 +95,13 @@ service.interceptors.response.use(
   }
 )
 
-export default service
+export default function request(config) {
+  if (!isNative) return service(config)
+  return nativeRequest(config).then((payload) => {
+    if (API_SUCCESS_CODES.includes(payload.code)) return payload
+    throw Object.assign(new Error(extractMessage(payload)), { code: payload.code })
+  }).catch((error) => {
+    if (!config.skipAuthRefresh) ElMessage.error(error.message || DEFAULT_ERROR_MESSAGE)
+    throw error
+  })
+}

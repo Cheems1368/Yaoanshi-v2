@@ -16,8 +16,11 @@ function resolveWebSocketUrl() {
 function notificationTitle(businessType) {
   const map = {
     HELP_ORDER_SUBMITTED: '新工单到达',
+    NEW_MEDICATION_REVIEW: '新用药审核工单',
     HELP_ORDER_ESCALATED: '工单已升级',
     HELP_ORDER_REPLY: '工单有新回复',
+    HELP_ORDER_PATIENT_REPLY: '患者有新回复',
+    HELP_ORDER_DOCTOR_DECISION: '医生已给出结论',
     HELP_ORDER_CLOSED: '工单已关闭'
   }
   return map[businessType] || '新通知'
