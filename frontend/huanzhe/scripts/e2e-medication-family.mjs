@@ -33,7 +33,7 @@ const familyPage = await familyContext.newPage()
 const pharmacistPage = await pharmacistContext.newPage()
 
 function formatUtcTimePoint(date) {
-  return `${String(date.getUTCHours()).padStart(2, '0')}:${String(date.getUTCMinutes()).padStart(2, '0')}`
+  return date.toLocaleTimeString('zh-CN', { timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
 }
 
 async function waitForCondition(label, reader, predicate, { attempts = 20, delayMs = 500 } = {}) {
@@ -65,6 +65,7 @@ try {
     }
   })
 
+  const familySession = await createFamilySession(backendBaseUrl, familyIdentity)
   const pharmacistSession = await professionalLogin(legacyBaseUrl, {
     username: pharmacistUsername,
     password: pharmacistPassword,
@@ -96,7 +97,7 @@ try {
       planName: `Medication Plan ${runId}`,
       status: 'ACTIVE',
       sourceType: 'MANUAL',
-      effectiveFrom: new Date().toISOString(),
+      effectiveFrom: new Date(now.getTime() - 32 * 60 * 1000).toISOString(),
       notes: 'Playwright medication flow',
       items: [
         {
@@ -121,7 +122,7 @@ try {
     }
   })
 
-  const today = new Date().toISOString().slice(0, 10)
+  const today = new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Shanghai' })
   const planTasks = await requestJson(
     `${backendBaseUrl}/admin-api/medication-plans/${plan.payload.data.id}/tasks?dateFrom=${today}&dateTo=${today}`,
     {
@@ -138,7 +139,7 @@ try {
   await patientPage.goto(`${patientBaseUrl}/medication-reminder`, { waitUntil: 'networkidle' })
   const patientOverdueTaskCard = patientPage.locator('.task-card').filter({ hasText: 'Amlodipine' }).first()
   await patientOverdueTaskCard.waitFor()
-  await patientOverdueTaskCard.locator('.task-reminder').filter({ hasText: '已提醒家属协助' }).waitFor()
+  await patientOverdueTaskCard.locator('.task-reminder').filter({ hasText: '待家属协助记录' }).waitFor()
   const taskCard = patientPage.locator('.task-card').filter({ hasText: 'Atorvastatin' }).first()
 
   await Promise.all([
@@ -187,11 +188,12 @@ try {
     (record) => record.doseTaskId === secondTaskId && record.effective === true
   )
 
-  const familySession = await createFamilySession(backendBaseUrl, familyIdentity)
   await primePatientPage(familyPage, patientBaseUrl, familySession, { bound: true, hasActivePlan: true })
   await familyPage.goto(`${patientBaseUrl}/medication-reminder`, { waitUntil: 'networkidle' })
   const familyTaskCard = familyPage.locator('.task-card').filter({ hasText: 'Amlodipine' }).first()
   await familyTaskCard.waitFor()
+  const closeReminder = familyPage.getByRole('button', { name: '关闭', exact: true })
+  if (await closeReminder.waitFor({ timeout: 2000 }).then(() => true, () => false)) await closeReminder.click()
   await familyTaskCard.locator('.task-reminder').filter({ hasText: '需要你协助记录' }).waitFor()
   await Promise.all([
     familyPage.waitForResponse(
@@ -242,7 +244,7 @@ try {
         headers: appHeaders(familySession.accessToken),
         allowFailure: true
       }),
-    'PATIENT_BIND_CONFLICT'
+    'PATIENT_ACCESS_REVOKED'
   )
 
   await primeProfessionalPage(pharmacistPage, pharmacistBaseUrl, pharmacistSession)
@@ -259,18 +261,26 @@ try {
       Array.from(document.querySelectorAll('input[placeholder="药品名称"]')).some((input) => input.value === drugName),
     transferDrugName
   )
-  const markTransferredResponse = pharmacistPage.waitForResponse(
-    (response) =>
-      response.url().includes(`/self-reported-medications/${transferRecord.id}/mark-transferred`) &&
-      response.request().method() === 'POST'
-  )
+  const saved = pharmacistPage.waitForResponse(response =>
+    /\/admin-api\/medication-plans(\/\d+)?$/.test(response.url()) && ['POST', 'PUT'].includes(response.request().method()))
   await pharmacistPage.getByRole('button', { name: '保存草稿' }).click()
-  await markTransferredResponse
+  const draft = (await (await saved).json()).data
+  const target = draft.items.find(item => item.sourceSelfReportedMedicationId === transferRecord.id)
+  const current = await requestJson(`${backendBaseUrl}/app-api/self-reported-medications`, {
+    headers: appHeaders(patientSession.accessToken)
+  })
+  const pending = current.payload.data.find(item => item.id === transferRecord.id)
+  if (!target || draft.status !== 'DRAFT' || pending?.status !== 'PENDING' || pending.transferredPlanItemId) {
+    throw new Error('Draft must retain the pending report and its candidate source')
+  }
+  const activated = pharmacistPage.waitForResponse(response => response.url().endsWith(`/medication-plans/${draft.id}/activate`))
+  await pharmacistPage.getByRole('button', { name: '启用当前版本' }).click()
+  if ((await (await activated).json()).data?.status !== 'ACTIVE') throw new Error('Activation failed')
   const transferredRecords = await requestJson(`${backendBaseUrl}/app-api/self-reported-medications`, {
     headers: appHeaders(patientSession.accessToken)
   })
   const transferredRecord = transferredRecords.payload.data.find((item) => item.id === transferRecord.id)
-  if (transferredRecord?.status !== 'TRANSFERRED' || !transferredRecord.transferredPlanItemId) {
+  if (transferredRecord?.status !== 'TRANSFERRED' || transferredRecord.transferredPlanItemId !== target.id) {
     throw new Error(`Expected transferred self-reported medication, got ${JSON.stringify(transferredRecord)}`)
   }
 

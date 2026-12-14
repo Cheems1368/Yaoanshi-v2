@@ -85,6 +85,7 @@
             </div>
             <div v-else class="record-list">
               <article v-for="record in uploadRecords" :key="record.id" class="record-card">
+                <CareOperator :actor="record.careOperator" />
                 <div class="record-header">
                   <strong>处方 #{{ record.id }}</strong>
                   <span class="status-tag">{{ mapStatus(record.status) }}</span>
@@ -145,6 +146,7 @@
 </template>
 
 <script setup lang="ts">
+import CareOperator from '@/shared/components/CareOperator.vue'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import {
   IonBackButton,

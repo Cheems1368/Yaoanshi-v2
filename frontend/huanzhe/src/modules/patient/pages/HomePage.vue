@@ -11,6 +11,7 @@
         <ion-refresher-content></ion-refresher-content>
       </ion-refresher>
       <div class="container">
+        <CareIdentity />
 
         <!-- 欢迎区域 -->
         <section class="welcome-section">
@@ -122,6 +123,7 @@
 </template>
 
 <script setup lang="ts">
+import CareIdentity from '@/shared/components/CareIdentity.vue'
 import {
   IonBadge,
   IonButton,
@@ -140,13 +142,16 @@ import {
   IonToolbar,
   onIonViewWillEnter
 } from '@ionic/vue'
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { medicationService, type DoseTaskDTO, type MedicationPlanDTO } from '@/modules/patient/api/mvp'
 import { patientSession } from '@/app/session'
+import { reminderState } from '@/modules/patient/reminders/service'
+import { beijingDate } from '@/modules/patient/reminders/model'
 
 const router = useRouter()
 
+const currentPatientId = ref<number | null>(null)
 const loading = ref(false)
 const activePlan = ref<MedicationPlanDTO | null>(null)
 const todayTasks = ref<DoseTaskDTO[]>([])
@@ -189,10 +194,11 @@ const loadDashboard = async () => {
   try {
     const [planResponse, tasksResponse] = await Promise.all([
       medicationService.getActiveMedicationPlan(),
-      medicationService.getTodayDoseTasks()
+      medicationService.getReminderWindow()
     ])
     activePlan.value = planResponse.data ?? null
-    todayTasks.value = tasksResponse.data ?? []
+    todayTasks.value = tasksResponse.data.tasks.filter(task => task.taskDate === beijingDate())
+    currentPatientId.value = tasksResponse.data.patientId
     patientSession.setActivePlanStatus(Boolean(planResponse.data))
   } catch (error: any) {
     activePlan.value = null
@@ -204,12 +210,18 @@ const loadDashboard = async () => {
   }
 }
 
+watch(() => reminderState.cache.window, cached => {
+  if (!cached || cached.patientId !== currentPatientId.value) return
+  todayTasks.value = cached.tasks.filter(task => task.taskDate === beijingDate())
+  if (cached.planId !== activePlan.value?.id) void loadDashboard()
+})
+
 const formatTime = (value?: string | null) => {
   if (!value) return '--:--'
   const date = new Date(value)
   return Number.isNaN(date.getTime())
     ? value
-    : date.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })
+    : date.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: 'Asia/Shanghai' })
 }
 
 const statusText = (status: string) => {

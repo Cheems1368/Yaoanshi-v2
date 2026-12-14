@@ -4,6 +4,7 @@ const BINDING_STATUS_KEY = 'patient_binding_status'
 const ACTIVE_PLAN_KEY = 'patient_has_active_plan'
 let accessTokenMemory = ''
 let authStatus: 'unknown' | 'authenticated' | 'anonymous' = 'unknown'
+let sessionGeneration = 0
 
 const getSessionStorage = () => (typeof window !== 'undefined' ? window.sessionStorage : null)
 
@@ -22,6 +23,7 @@ export interface PatientGateState {
 }
 
 export const patientSession = {
+  getSessionGeneration() { return sessionGeneration },
   getAccessToken(): string | null {
     return accessTokenMemory || null
   },
@@ -29,6 +31,7 @@ export const patientSession = {
   setAccessToken(token: string) {
     accessTokenMemory = token || ''
     authStatus = accessTokenMemory ? 'authenticated' : authStatus
+    window.dispatchEvent(new Event('patient-session-changed'))
   },
 
   clearAccessToken() {
@@ -77,6 +80,7 @@ export const patientSession = {
     if (!storage) {
       return
     }
+    if (storage.getItem(MOBILE_KEY) !== mobile) sessionGeneration++
     if (!mobile) {
       storage.removeItem(MOBILE_KEY)
       return
@@ -89,8 +93,10 @@ export const patientSession = {
   },
 
   clearAuthState() {
+    sessionGeneration++
     this.markAnonymous()
     this.clearMobile()
+    window.dispatchEvent(new Event('patient-session-changed'))
   },
 
   setBindingStatus(isBound: boolean) {

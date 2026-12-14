@@ -93,6 +93,7 @@
           </div>
           <div v-else class="med-list">
             <div v-for="med in medications" :key="med.id" class="med-item">
+                <CareOperator :actor="med.careOperator" />
               <div class="med-info">
                 <div class="med-name">{{ med.drugName }}</div>
                 <div v-if="med.dosage" class="med-meta">{{ med.dosage }}</div>
@@ -103,6 +104,7 @@
                 <ion-badge :color="statusColor(med.status)" class="status-badge">
                   {{ statusText(med.status) }}
                 </ion-badge>
+                <ion-badge v-if="med.screeningStatus === 'PENDING_RECHECK'" color="warning">筛查待核</ion-badge>
                 <button v-if="med.status === 'PENDING'" class="action-btn withdraw-btn" @click="handleWithdraw(med.id)">
                   撤回
                 </button>
@@ -127,7 +129,10 @@
             <div v-for="(alert, i) in ddiAlerts" :key="i" class="ddi-alert" :class="`ddi-${alert.severity.toLowerCase()}`">
               <div class="alert-severity">{{ alert.severity === 'HIGH' ? '高风险' : '中风险' }}</div>
               <div class="alert-drugs">{{ alert.drugA }} + {{ alert.drugB }}</div>
+              <div v-if="alert.sources?.length">来源：{{ alert.sources.map(s => sourceNames[s]).join('、') }}</div>
+              <div v-if="alert.sources?.includes('PENDING')">待审核自报药物尚未经药师确认。</div>
               <div class="alert-message">{{ alert.patientSummary || alert.message }}</div>
+              <div v-if="alert.recommendedAction" class="alert-message">{{ alert.recommendedAction }}</div>
             </div>
           </div>
 
@@ -141,7 +146,7 @@
           </div>
 
           <div class="modal-actions">
-            <ion-button expand="block" @click="confirmAndSubmit">已知晓，继续提交</ion-button>
+            <ion-button expand="block" :disabled="submitting" @click="confirmAndSubmit">已知晓，继续提交</ion-button>
             <ion-button expand="block" fill="outline" @click="showDdiModal = false">取消</ion-button>
           </div>
         </ion-content>
@@ -153,6 +158,7 @@
 </template>
 
 <script setup lang="ts">
+import CareOperator from '@/shared/components/CareOperator.vue'
 import {
   IonBackButton,
   IonBadge,
@@ -225,7 +231,8 @@ const listLoading = ref(false)
 const showDdiModal = ref(false)
 const ddiAlerts = ref<AppDdiAlert[]>([])
 const currentPlanDrugs = ref<string[]>([])
-const pendingPriority = ref('NORMAL')
+const confirmationToken = ref<string>()
+const sourceNames: Record<string, string> = { BATCH: '本次新增', PLAN: '正式计划', ACTIVE: '已确认自报', PENDING: '待审核自报' }
 
 const showToast = ref(false)
 const toastMessage = ref('')
@@ -262,13 +269,14 @@ const handleSubmit = async () => {
   if (validDrugs.length === 0) return
 
   try {
-    // DDI 筛查
-    const screenRes = await ddiService.screen({ newDrugNames: validDrugs.map((d) => d.drugName.trim()) })
+    if (submitting.value) return
+    submitting.value = true
+    const screenRes = await ddiService.screen({ scenario: 'SELF_REPORT', newDrugNames: validDrugs.map((d) => d.drugName.trim()) })
     const alerts = screenRes.data?.alerts ?? []
 
     if (alerts.length > 0) {
       ddiAlerts.value = alerts
-      pendingPriority.value = alerts.some((a) => a.severity === 'HIGH') ? 'URGENT' : 'NORMAL'
+      confirmationToken.value = screenRes.data.confirmationToken
 
       // 加载当前计划药物用于展示
       try {
@@ -286,32 +294,48 @@ const handleSubmit = async () => {
 
       showDdiModal.value = true
     } else {
-      await doCreate('NORMAL')
+      await doCreate()
     }
-  } catch (e: any) {
-    // DDI 筛查失败时仍允许提交，优先级设为 NORMAL
-    await doCreate('NORMAL')
+  } catch {
+    if (window.confirm('风险筛查未完成。继续登记后，系统会再次筛查，若仍未完成将交由药师复核。是否继续登记？')) {
+      await doCreate()
+    }
+  } finally {
+    submitting.value = false
   }
 }
 
 const confirmAndSubmit = async () => {
-  showDdiModal.value = false
-  await doCreate(pendingPriority.value)
+  if (submitting.value) return
+  await doCreate(confirmationToken.value)
 }
 
-const doCreate = async (priority: string) => {
+const doCreate = async (confirmationTokenValue?: string) => {
   submitting.value = true
   const validDrugs = drugs.value.filter((d) => d.drugName.trim()).map((d) => ({
     drugName: d.drugName.trim(),
     dosage: d.dosage?.trim() || undefined
   }))
   try {
-    await selfReportedMedicationService.create({ drugs: validDrugs, notes: notes.value.trim() || undefined }, priority)
-    toast('已提交，药师将在工作时间内处理')
+    const saved = await selfReportedMedicationService.create({
+      drugs: validDrugs, notes: notes.value.trim() || undefined, confirmationToken: confirmationTokenValue
+    })
+    showDdiModal.value = false
+    toast(saved.data[0]?.screeningStatus === 'PENDING_RECHECK'
+      ? '已登记，风险筛查尚未完成，等待药师核对'
+      : '已提交，药师将在工作时间内处理')
     drugs.value = [{ drugName: '', dosage: '', suggestions: [] as DrugCatalogDTO[] }]
     notes.value = ''
     await loadList()
   } catch (e: any) {
+    if (e?.confirmation?.alerts?.length) {
+      confirmationToken.value = e.confirmation.confirmationToken
+      ddiAlerts.value = e.confirmation.alerts
+      currentPlanDrugs.value = []
+      showDdiModal.value = true
+      toast('筛查结果已更新，请重新确认')
+      return
+    }
     toast(e?.message || '提交失败，请重试')
   } finally {
     submitting.value = false

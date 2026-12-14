@@ -1,5 +1,6 @@
 import axios, { type AxiosInstance, type AxiosRequestConfig } from 'axios'
 import { patientSession } from '@/app/session'
+import { nativePatientAdapter, usesNativePatientSession } from '@/utils/patientNative'
 
 export interface ApiResponse<T = unknown> {
   code: number
@@ -15,6 +16,7 @@ class HttpService {
     const apiBaseUrl = typeof __API_BASE_URL__ === 'string' ? __API_BASE_URL__ : 'http://127.0.0.1:8080'
 
     this.instance = axios.create({
+      ...(usesNativePatientSession() ? { adapter: nativePatientAdapter } : {}),
       baseURL: import.meta.env.DEV ? '' : apiBaseUrl,
       timeout: 10000,
       withCredentials: true,
@@ -45,9 +47,13 @@ class HttpService {
         if (payload.code === 200 || payload.code === 0) {
           return payload
         }
+        if (payload.code === 409 && payload.msg === 'DDI_CONFIRMATION_REQUIRED') {
+          return Promise.reject(Object.assign(new Error(payload.msg), { confirmation: payload.data }))
+        }
         if (payload.code === 401) {
           return this.retryWithRefresh(response.config, payload.msg || 'Login expired')
         }
+        if (payload.msg === 'PATIENT_ACCESS_REVOKED') window.dispatchEvent(new Event('care-access-revoked'))
         return Promise.reject(new Error(payload.msg || 'Request failed'))
       }) as any,
       async (error) => {
@@ -65,6 +71,7 @@ class HttpService {
         }
         if (error.response?.data) {
           const data = error.response.data
+          if (data.msg === 'PATIENT_ACCESS_REVOKED') window.dispatchEvent(new Event('care-access-revoked'))
           const businessError = new Error(data.msg || data.message || 'Request failed') as any
           businessError.code = data.code
           return Promise.reject(businessError)
@@ -98,6 +105,12 @@ class HttpService {
       return false
     }
     return Boolean(await this.refreshAccessToken())
+  }
+
+  async renewSession() {
+    const token = await this.refreshAccessToken()
+    if (!token) throw new Error('会话已过期，请重新登录')
+    return token
   }
 
   private shouldSkipRefresh(requestUrl: string) {
@@ -145,6 +158,7 @@ class HttpService {
           {
             timeout: 10000,
             withCredentials: true,
+            ...(usesNativePatientSession() ? { adapter: nativePatientAdapter } : {}),
             headers: {
               'Content-Type': 'application/json',
               'tenant-id': '1',

@@ -6,6 +6,7 @@
           <ion-back-button default-href="/tabs/home" />
         </ion-buttons>
         <ion-title>用药提醒</ion-title>
+        <ion-buttons slot="end"><ion-button @click="reminderState.settingsOpen = true">提醒设置<span v-if="reminderState.cache.pending.length">（{{ reminderState.cache.pending.length }}）</span></ion-button></ion-buttons>
       </ion-toolbar>
     </ion-header>
 
@@ -127,10 +128,13 @@ import {
   IonToolbar,
   onIonViewWillEnter
 } from '@ionic/vue'
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
+import { reminderState } from '@/modules/patient/reminders/service'
+import { beijingDate } from '@/modules/patient/reminders/model'
 import { appAuthService, medicationService, type DoseTaskDTO, type MedicationPlanDTO } from '@/modules/patient/api/mvp'
 import { patientSession } from '@/app/session'
 
+const currentPatientId = ref<number | null>(null)
 const loading = ref(false)
 const activePlan = ref<MedicationPlanDTO | null>(null)
 const tasks = ref<DoseTaskDTO[]>([])
@@ -152,11 +156,12 @@ const loadTasks = async () => {
   try {
     const [planResponse, taskResponse, accountResponse] = await Promise.all([
       medicationService.getActiveMedicationPlan(),
-      medicationService.getTodayDoseTasks(),
+      medicationService.getReminderWindow(),
       appAuthService.getCurrentAccount()
     ])
     activePlan.value = planResponse.data ?? null
-    tasks.value = taskResponse.data ?? []
+    tasks.value = taskResponse.data.tasks.filter(task => task.taskDate === beijingDate())
+    currentPatientId.value = taskResponse.data.patientId
     currentAccountType.value = String((accountResponse.data as any)?.accountType || 'PATIENT').toUpperCase()
     patientSession.setActivePlanStatus(Boolean(planResponse.data))
   } catch (error: any) {
@@ -185,6 +190,7 @@ const saveResult = async (task: DoseTaskDTO, result: 'TAKEN' | 'MISSED') => {
       await medicationService.submitCheckin({ doseTaskId: task.id, ...payload })
     }
 
+    window.dispatchEvent(new Event('medication-checkin-updated'))
     showMessage(result === 'TAKEN' ? '已记录为已服药' : '已记录为漏服')
     await loadTasks()
   } catch (error: any) {
@@ -194,12 +200,18 @@ const saveResult = async (task: DoseTaskDTO, result: 'TAKEN' | 'MISSED') => {
   }
 }
 
+watch(() => reminderState.cache.window, cached => {
+  if (!cached || cached.patientId !== currentPatientId.value) return
+  tasks.value = cached.tasks.filter(task => task.taskDate === beijingDate())
+  if (cached.planId !== activePlan.value?.id) void loadTasks()
+})
+
 const formatTime = (value?: string | null) => {
   if (!value) return '--:--'
   const date = new Date(value)
   return Number.isNaN(date.getTime())
     ? value
-    : date.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })
+    : date.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: 'Asia/Shanghai' })
 }
 
 const statusText = (status: string) => {
@@ -226,7 +238,7 @@ const reminderNotice = (task: DoseTaskDTO) => {
   if (task.reminderStage === 'FAMILY_REMINDER_DUE') {
     return currentAccountType.value === 'FAMILY'
       ? `已超过 ${formatOverdue(task.overdueMinutes)}，需要你协助记录`
-      : `已超过 ${formatOverdue(task.overdueMinutes)}，已提醒家属协助`
+      : `已超过 ${formatOverdue(task.overdueMinutes)}，待家属协助记录`
   }
   if (task.reminderStage === 'OVERDUE') {
     return `已超过 ${formatOverdue(task.overdueMinutes)}，请尽快记录`

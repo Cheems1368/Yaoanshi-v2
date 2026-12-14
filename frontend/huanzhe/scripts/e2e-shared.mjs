@@ -123,6 +123,14 @@ export async function createPatientSession(baseUrl, identity) {
 
 export async function createFamilySession(baseUrl, identity) {
   const login = await appLogin(baseUrl, identity)
+  const pending = await requestJson(`${baseUrl}/app-api/family-invitations`, { headers: appHeaders(login.accessToken) })
+  if (pending.payload.data.length === 1) {
+    const invitation = pending.payload.data[0]
+    await requestJson(`${baseUrl}/app-api/family-invitations/${invitation.id}/accept`, {
+      method: 'POST', headers: appHeaders(login.accessToken),
+      body: { familyDisplayName: invitation.familyDisplayName, relationshipType: invitation.relationshipType }
+    })
+  }
   return {
     ...identity,
     ...login

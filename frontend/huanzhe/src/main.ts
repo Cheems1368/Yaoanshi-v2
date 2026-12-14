@@ -1,6 +1,7 @@
 import { createApp } from 'vue'
 import App from './App.vue'
 import router from './router';
+import { startReminders } from '@/modules/patient/reminders/service';
 import { appAuthService, patientService } from '@/modules/patient/api/mvp'
 
 import { IonicVue } from '@ionic/vue';
@@ -55,4 +56,5 @@ const app = createApp(App)
 
 router.isReady().then(() => {
   app.mount('#app');
+  startReminders();
 });

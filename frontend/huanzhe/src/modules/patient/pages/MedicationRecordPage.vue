@@ -46,7 +46,7 @@
               <div>
                 <div class="record-title">任务 #{{ record.doseTaskId }}</div>
                 <div class="record-meta">{{ formatDateTime(record.actualTakenAt || record.createdAt) }}</div>
-                <div class="record-meta">提交人：{{ operatorText(record.operatorType) }}</div>
+                <CareOperator v-if="record.careOperator" :actor="record.careOperator" /><div v-else class="record-meta">提交人：{{ operatorText(record.operatorType) }}</div>
               </div>
               <ion-badge :color="resultColor(record.result)">{{ resultText(record.result) }}</ion-badge>
             </div>
@@ -74,6 +74,7 @@
 </template>
 
 <script setup lang="ts">
+import CareOperator from '@/shared/components/CareOperator.vue'
 import {
   IonBackButton,
   IonBadge,
@@ -127,6 +128,7 @@ const correctRecord = async (record: CheckinRecordDTO, result: 'TAKEN' | 'MISSED
       note: '记录页更正',
       skipReason: result === 'MISSED' ? 'PATIENT_REPORTED' : ''
     })
+    window.dispatchEvent(new Event('medication-checkin-updated'))
     showMessage(result === 'TAKEN' ? '已更正为已服药' : '已更正为漏服')
     await loadRecords()
   } catch (error: any) {
@@ -137,7 +139,7 @@ const correctRecord = async (record: CheckinRecordDTO, result: 'TAKEN' | 'MISSED
 const formatDateTime = (value?: string | null) => {
   if (!value) return '--'
   const date = new Date(value)
-  return Number.isNaN(date.getTime()) ? value : date.toLocaleString('zh-CN', { hour12: false })
+  return Number.isNaN(date.getTime()) ? value : date.toLocaleString('zh-CN', { hourCycle: 'h23', timeZone: 'Asia/Shanghai' })
 }
 
 const resultText = (result: string) => {

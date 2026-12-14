@@ -3,6 +3,7 @@
     <ion-header>
       <ion-toolbar>
         <ion-title>用药</ion-title>
+        <ion-buttons slot="end"><ion-button @click="reminderState.settingsOpen = true">提醒设置<span v-if="reminderState.cache.pending.length">（{{ reminderState.cache.pending.length }}）</span></ion-button></ion-buttons>
       </ion-toolbar>
       <ion-toolbar>
         <ion-segment v-model="activeSegment" class="med-segment">
@@ -165,6 +166,7 @@
 import {
   IonBadge,
   IonButton,
+  IonButtons,
   IonCard,
   IonCardContent,
   IonCardHeader,
@@ -184,7 +186,9 @@ import {
   IonToolbar,
   onIonViewWillEnter
 } from '@ionic/vue'
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
+import { reminderState } from '@/modules/patient/reminders/service'
+import { beijingDate } from '@/modules/patient/reminders/model'
 import {
   appAuthService,
   medicationService,
@@ -197,6 +201,7 @@ import { patientSession } from '@/app/session'
 const activeSegment = ref<'reminder' | 'record'>('reminder')
 
 // ── Reminder state ──────────────────────────────────────────────────────────
+const currentPatientId = ref<number | null>(null)
 const reminderLoading = ref(false)
 const activePlan = ref<MedicationPlanDTO | null>(null)
 const tasks = ref<DoseTaskDTO[]>([])
@@ -213,11 +218,12 @@ const loadTasks = async () => {
   try {
     const [planRes, taskRes, accountRes] = await Promise.all([
       medicationService.getActiveMedicationPlan(),
-      medicationService.getTodayDoseTasks(),
+      medicationService.getReminderWindow(),
       appAuthService.getCurrentAccount()
     ])
     activePlan.value = planRes.data ?? null
-    tasks.value = taskRes.data ?? []
+    tasks.value = taskRes.data.tasks.filter(task => task.taskDate === beijingDate())
+    currentPatientId.value = taskRes.data.patientId
     currentAccountType.value = String((accountRes.data as any)?.accountType || 'PATIENT').toUpperCase()
     patientSession.setActivePlanStatus(Boolean(planRes.data))
   } catch {
@@ -244,6 +250,7 @@ const saveResult = async (task: DoseTaskDTO, result: 'TAKEN' | 'MISSED') => {
     } else {
       await medicationService.submitCheckin({ doseTaskId: task.id, ...payload })
     }
+    window.dispatchEvent(new Event('medication-checkin-updated'))
     showMessage(result === 'TAKEN' ? '已记录为已服药' : '已记录为漏服')
     await loadTasks()
   } catch {
@@ -253,12 +260,18 @@ const saveResult = async (task: DoseTaskDTO, result: 'TAKEN' | 'MISSED') => {
   }
 }
 
+watch(() => reminderState.cache.window, cached => {
+  if (!cached || cached.patientId !== currentPatientId.value) return
+  tasks.value = cached.tasks.filter(task => task.taskDate === beijingDate())
+  if (cached.planId !== activePlan.value?.id) void loadTasks()
+})
+
 const formatTime = (value?: string | null) => {
   if (!value) return '--:--'
   const date = new Date(value)
   return Number.isNaN(date.getTime())
     ? value
-    : date.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })
+    : date.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: 'Asia/Shanghai' })
 }
 
 const statusText = (status: string) =>
@@ -327,6 +340,7 @@ const correctRecord = async (record: CheckinRecordDTO, result: 'TAKEN' | 'MISSED
       note: '记录页更正',
       skipReason: result === 'MISSED' ? 'PATIENT_REPORTED' : ''
     })
+    window.dispatchEvent(new Event('medication-checkin-updated'))
     showMessage(result === 'TAKEN' ? '已更正为已服药' : '已更正为漏服')
     await loadRecords()
   } catch {
@@ -337,7 +351,7 @@ const correctRecord = async (record: CheckinRecordDTO, result: 'TAKEN' | 'MISSED
 const formatDateTime = (value?: string | null) => {
   if (!value) return '--'
   const date = new Date(value)
-  return Number.isNaN(date.getTime()) ? value : date.toLocaleString('zh-CN', { hour12: false })
+  return Number.isNaN(date.getTime()) ? value : date.toLocaleString('zh-CN', { hourCycle: 'h23', timeZone: 'Asia/Shanghai' })
 }
 
 const resultText = (result: string) =>

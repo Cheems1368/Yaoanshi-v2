@@ -12,6 +12,7 @@
     "e2e:auth-expiry": "node scripts/e2e-auth-expiry.mjs",
     "e2e:prescription-review": "node scripts/e2e-prescription-review.mjs",
     "e2e:medication-family": "node scripts/e2e-medication-family.mjs",
+    "e2e:family-care": "node scripts/e2e-family-care.mjs",
     "e2e:helporder-collab": "node scripts/e2e-helporder-collab.mjs",
     "e2e:helporder-mobile": "node scripts/e2e-helporder-mobile-decision.mjs",
     "e2e:pharmacist-patient": "node scripts/e2e-pharmacist-patient.mjs",
@@ -26,7 +27,10 @@
     "android:live": "powershell -ExecutionPolicy Bypass -File scripts/run-android-live.ps1"
   },
   "dependencies": {
+    "@capacitor/app": "7.1.2",
     "@capacitor/core": "7.4.3",
+    "@capacitor/local-notifications": "7.0.7",
+    "@capacitor/preferences": "7.0.4",
     "@ionic/vue": "^8.0.0",
     "@ionic/vue-router": "^8.0.0",
     "axios": "^1.11.0",

@@ -1,3 +1,4 @@
+import type { ReminderWindow } from '@/modules/patient/reminders/model'
 import { httpService } from '@/shared/http/client'
 
 export interface SessionTokenDTO {
@@ -44,6 +45,7 @@ export interface PrescriptionAttachmentDTO {
 }
 
 export interface PrescriptionDTO {
+  careOperator?: CareOperatorDTO | null
   id: number
   patientId: number
   patientName: string
@@ -122,6 +124,7 @@ export interface DoseTaskDTO {
 }
 
 export interface CheckinRecordDTO {
+  careOperator?: CareOperatorDTO | null
   id: number
   doseTaskId: number
   patientId: number
@@ -138,6 +141,7 @@ export interface CheckinRecordDTO {
 }
 
 export interface HelpOrderDTO {
+  careOperator?: CareOperatorDTO | null
   id: number
   orderNo: string
   patientId: number
@@ -207,6 +211,7 @@ export interface HelpOrderEventDTO {
 }
 
 export interface AppDdiAlert {
+  sources?: string[]
   type: 'INTERACTION' | 'CONTRAINDICATION' | string
   severity: 'HIGH' | 'MEDIUM' | string
   drugA: string
@@ -217,6 +222,10 @@ export interface AppDdiAlert {
 }
 
 export interface SelfReportedMedicationDTO {
+  screeningStatus?: string
+  screeningRiskLevel?: string
+  screeningCheckedAt?: string
+  careOperator?: CareOperatorDTO | null
   id: number
   patientId: number
   drugName: string
@@ -236,11 +245,13 @@ export interface SelfReportedDrugEntry {
 }
 
 export interface SelfReportedMedicationCreateRequest {
+  confirmationToken?: string
   drugs: SelfReportedDrugEntry[]
   notes?: string
 }
 
 export interface AppDdiScreenResult {
+  confirmationToken?: string
   alerts: AppDdiAlert[]
 }
 
@@ -270,6 +281,8 @@ export interface EducationContentCardDTO {
 }
 
 export interface PatientProfileDTO {
+  idCard?: string
+  careOperator?: CareOperatorDTO | null
   patientId?: number
   hospitalPatientId?: string
   name?: string
@@ -300,6 +313,7 @@ export interface PatientProfileDTO {
 }
 
 export interface PatientHealthProfileDTO {
+  careOperator?: CareOperatorDTO | null
   patientId?: number
   submitTime?: string
   layer1?: {
@@ -337,7 +351,7 @@ export const appAuthService = {
   },
 
   getCurrentAccount() {
-    return httpService.get('/app-api/auth/me')
+    return httpService.get<CurrentAccountDTO>('/app-api/auth/me')
   }
 }
 
@@ -351,15 +365,27 @@ export const patientService = {
   },
 
   getFamilyBindings() {
-    return httpService.get('/app-api/patients/me/family-bindings')
+    return httpService.get<FamilyBindingDTO[]>('/app-api/patients/me/family-bindings')
   },
 
   createFamilyBinding(payload: { familyMobile: string; familyDisplayName?: string; relationshipType?: string }) {
-    return httpService.post('/app-api/patients/me/family-bindings', payload)
+    return httpService.post<FamilyBindingDTO>('/app-api/patients/me/family-bindings', payload)
   },
 
   deleteFamilyBinding(id: number) {
     return httpService.delete(`/app-api/patients/me/family-bindings/${id}`)
+  },
+
+  getFamilyInvitations() {
+    return httpService.get<FamilyBindingDTO[]>('/app-api/family-invitations')
+  },
+
+  acceptFamilyInvitation(id: number, payload: { familyDisplayName: string; relationshipType: string }) {
+    return httpService.post<FamilyBindingDTO>(`/app-api/family-invitations/${id}/accept`, payload)
+  },
+
+  rejectFamilyInvitation(id: number) {
+    return httpService.post<boolean>(`/app-api/family-invitations/${id}/reject`)
   },
 
   getProfile() {
@@ -380,6 +406,9 @@ export const patientService = {
 }
 
 export const medicationService = {
+  getReminderWindow() {
+    return httpService.get<ReminderWindow>('/app-api/dose-tasks/reminder-window')
+  },
   getActiveMedicationPlan() {
     return httpService.get<MedicationPlanDTO | null>('/app-api/medication-plans/active')
   },
@@ -394,6 +423,8 @@ export const medicationService = {
 
   submitCheckin(payload: {
     doseTaskId: number
+    clientRequestId?: string
+    expectedLastEffectiveCheckinId?: number | null
     result: string
     actualTakenAt?: string
     note?: string
@@ -405,6 +436,8 @@ export const medicationService = {
   correctCheckin(
     checkinId: number,
     payload: {
+      clientRequestId?: string
+      expectedLastEffectiveCheckinId?: number | null
       result: string
       actualTakenAt?: string
       note?: string
@@ -509,7 +542,7 @@ export const assessmentService = {
 }
 
 export const ddiService = {
-  screen(payload: { newDrugNames: string[] }) {
+  screen(payload: { newDrugNames: string[]; scenario?: 'SELF_REPORT' }) {
     return httpService.post<AppDdiScreenResult>('/app-api/ddi/screen', payload)
   }
 }
@@ -551,9 +584,9 @@ export const aiConsentService = {
 }
 
 export const selfReportedMedicationService = {
-  create(payload: SelfReportedMedicationCreateRequest, priority = 'NORMAL') {
+  create(payload: SelfReportedMedicationCreateRequest) {
     return httpService.post<SelfReportedMedicationDTO[]>(
-      `/app-api/self-reported-medications?priority=${priority}`,
+      '/app-api/self-reported-medications',
       payload
     )
   },
@@ -617,4 +650,41 @@ export const educationService = {
   detail(id: number) {
     return httpService.get<EducationContentCardDTO>(`/app-api/education/cards/${id}`)
   }
+}
+
+
+export interface CurrentAccountDTO {
+  accountId: number
+  mobile: string
+  displayName?: string
+  accountType: 'PATIENT' | 'FAMILY'
+  bound: boolean
+  patient?: { id: number; name: string } | null
+  careBindingId?: number | null
+  careRelationship?: string | null
+  careStatus: 'ACTIVE' | 'INVITED' | 'NONE'
+  pendingInvitationCount: number
+}
+
+export interface FamilyBindingDTO {
+  id: number
+  patientId: number
+  patientName?: string
+  familyAccountId: number
+  familyDisplayName?: string
+  familyMobileMasked?: string
+  relationshipType?: string
+  status: string
+  authorizedAt?: string
+  invitedAt?: string
+  expiresAt?: string
+}
+
+export interface CareOperatorDTO {
+  accountId: number
+  bindingId?: number
+  operatorType: string
+  name?: string
+  relationship?: string
+  recordedAt?: string
 }
