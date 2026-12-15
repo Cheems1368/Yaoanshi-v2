@@ -1093,3 +1093,7 @@ Current State Update | 2026-12-12 | 工作树与竞赛交接
 2026-12-15 | 研发1 · 打卡冲突服务层回归
 - codex/sec-005-ai-data-boundary @ 7edcdb6。AppMedicationServiceTest 补测离线更正时有效记录已变化、同一请求号重发不同结果，两者均返回业务码 409，未新增打卡。未改业务代码。
 - backend-v2 下 mvn -o -Dtest=AppMedicationServiceTest test 通过 15 项，mvn -o test 通过 241 项。使用模拟 Mapper，仍需隔离库验证并发请求、有效记录与任务指针终态及患者端离线重放。
+
+2026-12-15 | 研发1.6 · 打卡冲突与离线重放 E14
+- codex/sec-005-ai-data-boundary @ 0ba735a 加本次改动。复现同号并发误报冲突、在线无编号覆盖家属记录。后端锁后冲突时当前读复核，患者端补请求号和预期记录，冲突提示并刷新。未改接口和表结构。
+- 后端 verify 242 项和覆盖率、患者单测 26 项及构建通过。隔离 MySQL V17 和 Chromium 两轮各 9 个任务通过，见 reportdocs/stage-1.6.md。本次服务已停，未验旧客户端无编号保护、原生设备或生产负载，未集成部署。下一步复核工单并发。

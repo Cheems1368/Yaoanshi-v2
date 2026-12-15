@@ -1,4 +1,4 @@
-import type { ReminderWindow } from '@/modules/patient/reminders/model'
+import { checkinRequestId, type ReminderWindow } from '@/modules/patient/reminders/model'
 import { httpService } from '@/shared/http/client'
 
 export interface SessionTokenDTO {
@@ -430,7 +430,11 @@ export const medicationService = {
     note?: string
     skipReason?: string
   }) {
-    return httpService.post<CheckinRecordDTO>('/app-api/checkins', payload)
+    return httpService.post<CheckinRecordDTO>('/app-api/checkins', {
+      ...payload,
+      clientRequestId: payload.clientRequestId ?? checkinRequestId(),
+      expectedLastEffectiveCheckinId: payload.expectedLastEffectiveCheckinId ?? null
+    })
   },
 
   correctCheckin(
@@ -444,7 +448,12 @@ export const medicationService = {
       skipReason?: string
     }
   ) {
-    return httpService.put<CheckinRecordDTO>(`/app-api/checkins/${checkinId}/correct`, payload)
+    return httpService.put<CheckinRecordDTO>(`/app-api/checkins/${checkinId}/correct`, {
+      ...payload,
+      clientRequestId: payload.clientRequestId ?? checkinRequestId(),
+      expectedLastEffectiveCheckinId: payload.expectedLastEffectiveCheckinId === undefined
+        ? checkinId : payload.expectedLastEffectiveCheckinId
+    })
   }
 }
 

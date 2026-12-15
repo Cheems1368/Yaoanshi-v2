@@ -93,6 +93,7 @@ import {
 } from '@ionic/vue'
 import { computed, ref } from 'vue'
 import { medicationService, type CheckinRecordDTO } from '@/modules/patient/api/mvp'
+import { checkinConflictMessage } from '@/modules/patient/reminders/model'
 
 const loading = ref(false)
 const records = ref<CheckinRecordDTO[]>([])
@@ -131,8 +132,10 @@ const correctRecord = async (record: CheckinRecordDTO, result: 'TAKEN' | 'MISSED
     window.dispatchEvent(new Event('medication-checkin-updated'))
     showMessage(result === 'TAKEN' ? '已更正为已服药' : '已更正为漏服')
     await loadRecords()
-  } catch (error: any) {
-    showMessage(error?.message || '更正失败')
+  } catch (error) {
+    const conflict = checkinConflictMessage(error)
+    showMessage(conflict || (error instanceof Error && error.message) || '更正失败')
+    if (conflict) await loadRecords()
   }
 }
 

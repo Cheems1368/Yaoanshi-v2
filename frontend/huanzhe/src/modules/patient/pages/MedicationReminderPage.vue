@@ -130,7 +130,7 @@ import {
 } from '@ionic/vue'
 import { computed, ref, watch } from 'vue'
 import { reminderState } from '@/modules/patient/reminders/service'
-import { beijingDate } from '@/modules/patient/reminders/model'
+import { beijingDate, checkinConflictMessage } from '@/modules/patient/reminders/model'
 import { appAuthService, medicationService, type DoseTaskDTO, type MedicationPlanDTO } from '@/modules/patient/api/mvp'
 import { patientSession } from '@/app/session'
 
@@ -193,8 +193,10 @@ const saveResult = async (task: DoseTaskDTO, result: 'TAKEN' | 'MISSED') => {
     window.dispatchEvent(new Event('medication-checkin-updated'))
     showMessage(result === 'TAKEN' ? '已记录为已服药' : '已记录为漏服')
     await loadTasks()
-  } catch (error: any) {
-    showMessage(error?.message || '提交失败')
+  } catch (error) {
+    const conflict = checkinConflictMessage(error)
+    showMessage(conflict || (error instanceof Error && error.message) || '提交失败')
+    if (conflict) await loadTasks()
   } finally {
     submittingTaskId.value = null
   }

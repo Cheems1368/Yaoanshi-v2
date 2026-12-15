@@ -85,11 +85,15 @@ public interface MedicationCheckinRecordMapper {
     );
 
     @Select("""
+            <script>
             SELECT * FROM medication_checkin_record
             WHERE tenant_id = #{tenantId} AND operator_id = #{operatorId}
               AND client_request_id = #{requestId} AND deleted = 0
             LIMIT 1
+            <if test="currentRead">FOR UPDATE</if>
+            </script>
             """)
     MedicationCheckinRecord selectByClientRequestId(@Param("tenantId") Long tenantId,
-            @Param("operatorId") Long operatorId, @Param("requestId") String requestId);
+            @Param("operatorId") Long operatorId, @Param("requestId") String requestId,
+            @Param("currentRead") boolean currentRead);
 }

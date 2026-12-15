@@ -33,6 +33,14 @@ export interface ReminderCache {
 
 export const taskKey = (task: DoseTaskDTO) => `${task.id}:${task.scheduledAt}`
 
+export function checkinConflictMessage(error: unknown) {
+  if (!(error instanceof Error)) return
+  if (error.message === 'CHECKIN_SYNC_CONFLICT') return '打卡记录已更新，本次未保存，请核对最新记录。'
+  if (error.message === 'DOSE_TASK_CANCELLED' || error.message === 'DOSE_TASK_NOT_FOUND') {
+    return '用药任务已失效，本次未保存，请核对当前计划。'
+  }
+}
+
 export function checkinRequestId() {
   if (typeof crypto.randomUUID === 'function') return crypto.randomUUID()
   const bytes = crypto.getRandomValues(new Uint8Array(16))

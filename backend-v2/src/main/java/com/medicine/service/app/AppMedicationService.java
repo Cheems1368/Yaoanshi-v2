@@ -122,10 +122,11 @@ public class AppMedicationService {
     @Transactional
     public CheckinRecordDTO submitCheckin(String subject, CheckinSubmitRequest request) {
         AppPatientService.AccessContext context = appPatientService.requireAccessContext(subject);
-        MedicationCheckinRecord repeated = repeatedRequest(context, request, request.getDoseTaskId(), null);
+        MedicationCheckinRecord repeated = repeatedRequest(context, request, request.getDoseTaskId(), null, false);
         if (repeated != null) return toCheckinDto(repeated);
         MedicationDoseTask task = requireDoseTask(context.patient().getId(), request.getDoseTaskId());
-        checkClientRequest(context, task, request);
+        repeated = checkClientRequest(context, task, request, null);
+        if (repeated != null) return toCheckinDto(repeated);
         LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
         medicationCheckinRecordMapper.markIneffectiveByDoseTaskId(DEFAULT_TENANT_ID, task.getId(), "app-checkin", now);
 
@@ -159,14 +160,15 @@ public class AppMedicationService {
     @Transactional
     public CheckinRecordDTO correctCheckin(String subject, Long checkinId, CheckinCorrectRequest request) {
         AppPatientService.AccessContext context = appPatientService.requireAccessContext(subject);
-        MedicationCheckinRecord repeated = repeatedRequest(context, request, null, checkinId);
+        MedicationCheckinRecord repeated = repeatedRequest(context, request, null, checkinId, false);
         if (repeated != null) return toCheckinDto(repeated);
         MedicationCheckinRecord original = medicationCheckinRecordMapper.selectById(DEFAULT_TENANT_ID, checkinId);
         if (original == null || !context.patient().getId().equals(original.getPatientId())) {
             throw new BusinessException(ErrorCode.CHECKIN_RECORD_NOT_FOUND.getCode(), ErrorCode.CHECKIN_RECORD_NOT_FOUND.getMessage());
         }
         MedicationDoseTask task = requireDoseTask(context.patient().getId(), original.getDoseTaskId());
-        checkClientRequest(context, task, request);
+        repeated = checkClientRequest(context, task, request, checkinId);
+        if (repeated != null) return toCheckinDto(repeated);
         if (task.getLockedAfter() != null && task.getLockedAfter().isBefore(LocalDateTime.now(ZoneOffset.UTC))) {
             throw new BusinessException(
                     ErrorCode.DOSE_TASK_EDIT_WINDOW_EXPIRED.getCode(),
@@ -206,7 +208,7 @@ public class AppMedicationService {
 
 
     private MedicationCheckinRecord repeatedRequest(AppPatientService.AccessContext context,
-            CheckinSubmitRequest request, Long taskId, Long correctedRecordId) {
+            CheckinSubmitRequest request, Long taskId, Long correctedRecordId, boolean currentRead) {
         String requestId = blankToNull(request.getClientRequestId());
         if (requestId == null) return null;
         try {
@@ -214,7 +216,7 @@ public class AppMedicationService {
         }
         catch (IllegalArgumentException e) { throw new BusinessException(400, "BAD_REQUEST"); }
         MedicationCheckinRecord prior = medicationCheckinRecordMapper.selectByClientRequestId(
-                DEFAULT_TENANT_ID, context.appAccount().getId(), requestId);
+                DEFAULT_TENANT_ID, context.appAccount().getId(), requestId, currentRead);
         if (prior != null) {
             if (!Objects.equals(prior.getPatientId(), context.patient().getId())
                     || (taskId != null && !Objects.equals(prior.getDoseTaskId(), taskId))
@@ -230,16 +232,20 @@ public class AppMedicationService {
         return null;
     }
 
-    private void checkClientRequest(AppPatientService.AccessContext context,
-            MedicationDoseTask task, CheckinSubmitRequest request) {
-        if (!StringUtils.hasText(request.getClientRequestId())) return;
+    private MedicationCheckinRecord checkClientRequest(AppPatientService.AccessContext context,
+            MedicationDoseTask task, CheckinSubmitRequest request, Long correctedRecordId) {
+        if (!StringUtils.hasText(request.getClientRequestId())) return null;
         MedicationPlan current = medicationPlanMapper.selectActiveByPatientId(DEFAULT_TENANT_ID, context.patient().getId());
         if (current == null || !Objects.equals(current.getId(), task.getPlanId()) || "CANCELLED".equals(task.getStatus())) {
             throw new BusinessException(409, "DOSE_TASK_CANCELLED");
         }
         if (!Objects.equals(task.getLastEffectiveCheckinId(), request.getExpectedLastEffectiveCheckinId())) {
+            // A retry may have waited on the task lock while the first request committed.
+            MedicationCheckinRecord repeated = repeatedRequest(context, request, task.getId(), correctedRecordId, true);
+            if (repeated != null) return repeated;
             throw new BusinessException(409, "CHECKIN_SYNC_CONFLICT");
         }
+        return null;
     }
 
     @Transactional

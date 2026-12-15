@@ -209,7 +209,7 @@ class AppMedicationServiceTest {
         MedicationCheckinRecord prior = checkinRecord(701L, 601L, true);
         prior.setResult("TAKEN");
         prior.setActualTakenAt(LocalDateTime.of(2026, 10, 6, 0, 0));
-        when(medicationCheckinRecordMapper.selectByClientRequestId(1L, 101L, key)).thenReturn(null, prior);
+        when(medicationCheckinRecordMapper.selectByClientRequestId(1L, 101L, key, false)).thenReturn(null, prior);
         doAnswer(i -> { ((MedicationCheckinRecord)i.getArgument(0)).setId(701L); return 1; })
                 .when(medicationCheckinRecordMapper).insert(any());
         CheckinSubmitRequest request = new CheckinSubmitRequest();
@@ -237,6 +237,32 @@ class AppMedicationServiceTest {
         assertThatThrownBy(() -> appMedicationService.submitCheckin("13800138000", request))
                 .hasMessage("CHECKIN_SYNC_CONFLICT");
         verify(medicationCheckinRecordMapper, never()).insert(any());
+    }
+
+    @Test
+    void shouldReplayCorrectionCommittedWhileWaitingForTaskLock() {
+        when(appPatientService.requireAccessContext("13800138000")).thenReturn(accessContext());
+        when(medicationCheckinRecordMapper.selectById(1L, 701L)).thenReturn(checkinRecord(701L, 601L, true));
+        MedicationDoseTask task = doseTask(601L, "MISSED", LocalDateTime.now(ZoneOffset.UTC).plusHours(2));
+        task.setLastEffectiveCheckinId(702L);
+        when(medicationDoseTaskMapper.selectByIdForUpdate(1L, 601L)).thenReturn(task);
+        MedicationPlan plan = new MedicationPlan();
+        plan.setId(301L);
+        when(medicationPlanMapper.selectActiveByPatientId(1L, 201L)).thenReturn(plan);
+        String key = "018b3786-550e-48ed-a2b9-8f5b81783735";
+        MedicationCheckinRecord prior = checkinRecord(702L, 601L, true);
+        prior.setSupersedesRecordId(701L);
+        prior.setResult("MISSED");
+        when(medicationCheckinRecordMapper.selectByClientRequestId(1L, 101L, key, false)).thenReturn(null);
+        when(medicationCheckinRecordMapper.selectByClientRequestId(1L, 101L, key, true)).thenReturn(prior);
+
+        CheckinCorrectRequest request = new CheckinCorrectRequest();
+        request.setClientRequestId(key);
+        request.setExpectedLastEffectiveCheckinId(701L);
+        request.setResult("MISSED");
+        assertThat(appMedicationService.correctCheckin("13800138000", 701L, request).getId()).isEqualTo(702L);
+        verify(medicationCheckinRecordMapper, never()).insert(any());
+        verify(medicationDoseTaskMapper, never()).updateStatus(any());
     }
 
     @Test
@@ -268,7 +294,7 @@ class AppMedicationServiceTest {
         String key = "018b3786-550e-48ed-a2b9-8f5b81783735";
         MedicationCheckinRecord prior = checkinRecord(701L, 601L, true);
         prior.setResult("TAKEN");
-        when(medicationCheckinRecordMapper.selectByClientRequestId(1L, 101L, key)).thenReturn(prior);
+        when(medicationCheckinRecordMapper.selectByClientRequestId(1L, 101L, key, false)).thenReturn(prior);
 
         CheckinSubmitRequest request = new CheckinSubmitRequest();
         request.setDoseTaskId(601L);
@@ -332,7 +358,7 @@ class AppMedicationServiceTest {
         when(appPatientService.requireAccessContext("13800138000")).thenReturn(accessContext());
         MedicationCheckinRecord prior = checkinRecord(701L, 601L, true); prior.setResult("TAKEN");
         String key = "018b3786-550e-48ed-a2b9-8f5b81783735";
-        when(medicationCheckinRecordMapper.selectByClientRequestId(1L, 101L, key)).thenReturn(prior);
+        when(medicationCheckinRecordMapper.selectByClientRequestId(1L, 101L, key, false)).thenReturn(prior);
         CheckinSubmitRequest request = new CheckinSubmitRequest();
         request.setDoseTaskId(601L); request.setResult("TAKEN"); request.setClientRequestId(key);
         assertThat(appMedicationService.submitCheckin("13800138000", request).getId()).isEqualTo(701L);

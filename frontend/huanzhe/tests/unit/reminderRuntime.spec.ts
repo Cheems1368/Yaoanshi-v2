@@ -81,6 +81,40 @@ describe('native reminder persistence and replay', () => {
     expect(mocks.submit.mock.calls[0][0].actualTakenAt).toBe(mocks.submit.mock.calls[1][0].actualTakenAt)
   })
 
+  it.each([true, false])('waits for a decision after offline replay conflicts (correct=%s)', async correct => {
+    const runtime = await import('../../src/modules/patient/reminders/service')
+    await runtime.syncReminders()
+    Object.defineProperty(navigator, 'onLine', {value: false, configurable: true})
+    await runtime.recordTaken(runtime.reminderState.cache.window!.tasks[0])
+    const pending = runtime.reminderState.cache.pending[0]
+    const { clientRequestId, actualTakenAt } = pending
+    mocks.submit.mockRejectedValueOnce(new Error('CHECKIN_SYNC_CONFLICT'))
+    mocks.today.mockResolvedValueOnce({ data: [{ id: 1, status: 'MISSED', lastEffectiveCheckinId: 701 }] })
+    Object.defineProperty(navigator, 'onLine', {value: true, configurable: true})
+    await runtime.syncReminders()
+    await runtime.syncReminders()
+    expect(mocks.submit).toHaveBeenCalledTimes(1)
+    expect(pending.conflict?.lastEffectiveCheckinId).toBe(701)
+    expect(mocks.correct).not.toHaveBeenCalled()
+
+    const correctionId = '018b3786-550e-48ed-a2b9-8f5b81783736'
+    vi.stubGlobal('crypto', { randomUUID: () => correctionId })
+    await runtime.resolveConflict(pending, correct)
+    await runtime.syncReminders()
+    const saved = JSON.parse(mocks.values.get('medication-reminders:demo-patient:1')!)
+    expect(mocks.submit).toHaveBeenCalledTimes(1)
+    if (correct) {
+      expect(mocks.correct).toHaveBeenCalledTimes(1)
+      expect(mocks.correct).toHaveBeenCalledWith(701, expect.objectContaining({
+        expectedLastEffectiveCheckinId: 701, actualTakenAt, clientRequestId: correctionId
+      }))
+      expect(saved.pending).toHaveLength(0)
+    } else {
+      expect(mocks.correct).not.toHaveBeenCalled()
+      expect(saved.pending[0]).toMatchObject({ resolved: true, actualTakenAt, clientRequestId })
+    }
+  })
+
   it('keeps foreground reminders usable when newer Android notification permission is denied', async () => {
     mocks.permission = 'denied'
     const runtime = await import('../../src/modules/patient/reminders/service')
