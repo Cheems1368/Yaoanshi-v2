@@ -240,6 +240,48 @@ class AppMedicationServiceTest {
     }
 
     @Test
+    void shouldRejectOfflineCorrectionAfterAnotherCheckinBecameEffective() {
+        when(appPatientService.requireAccessContext("13800138000")).thenReturn(accessContext());
+        when(medicationCheckinRecordMapper.selectById(1L, 701L)).thenReturn(checkinRecord(701L, 601L, false));
+        MedicationDoseTask task = doseTask(601L, "TAKEN", LocalDateTime.now(ZoneOffset.UTC).plusHours(2));
+        task.setLastEffectiveCheckinId(702L);
+        when(medicationDoseTaskMapper.selectByIdForUpdate(1L, 601L)).thenReturn(task);
+        MedicationPlan plan = new MedicationPlan();
+        plan.setId(301L);
+        when(medicationPlanMapper.selectActiveByPatientId(1L, 201L)).thenReturn(plan);
+
+        CheckinCorrectRequest request = new CheckinCorrectRequest();
+        request.setResult("MISSED");
+        request.setExpectedLastEffectiveCheckinId(701L);
+        request.setClientRequestId("018b3786-550e-48ed-a2b9-8f5b81783735");
+        assertThatThrownBy(() -> appMedicationService.correctCheckin("13800138000", 701L, request))
+                .isInstanceOf(BusinessException.class).hasMessage("CHECKIN_SYNC_CONFLICT")
+                .extracting("code").isEqualTo(409);
+        verify(medicationCheckinRecordMapper, never()).markIneffectiveByDoseTaskId(any(), any(), any(), any());
+        verify(medicationCheckinRecordMapper, never()).insert(any());
+        verify(medicationDoseTaskMapper, never()).updateStatus(any());
+    }
+
+    @Test
+    void shouldRejectReusedRequestIdWithDifferentCheckinResult() {
+        when(appPatientService.requireAccessContext("13800138000")).thenReturn(accessContext());
+        String key = "018b3786-550e-48ed-a2b9-8f5b81783735";
+        MedicationCheckinRecord prior = checkinRecord(701L, 601L, true);
+        prior.setResult("TAKEN");
+        when(medicationCheckinRecordMapper.selectByClientRequestId(1L, 101L, key)).thenReturn(prior);
+
+        CheckinSubmitRequest request = new CheckinSubmitRequest();
+        request.setDoseTaskId(601L);
+        request.setClientRequestId(key);
+        request.setResult("MISSED");
+        assertThatThrownBy(() -> appMedicationService.submitCheckin("13800138000", request))
+                .isInstanceOf(BusinessException.class).hasMessage("CHECKIN_REQUEST_ID_REUSED")
+                .extracting("code").isEqualTo(409);
+        verify(medicationDoseTaskMapper, never()).selectByIdForUpdate(any(), any());
+        verify(medicationCheckinRecordMapper, never()).insert(any());
+    }
+
+    @Test
     void shouldConvertBeijingWallTimeAcrossUtcMidnight() {
         MedicationPlan plan = new MedicationPlan();
         MedicationPlanItem item = new MedicationPlanItem();
