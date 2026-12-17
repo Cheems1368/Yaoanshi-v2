@@ -1014,17 +1014,17 @@ Trigger:
 
 Steps:
 
-1. Open patient detail or report area
-2. Choose 7-day or 30-day range
-3. Export report
+1. Open patient detail to see both 7-day and 30-day recorded intake rates across all plans, including historical doses.
+2. Select a plan and choose the last 7 or 30 calendar days including today in Asia/Shanghai. Show the plan scope, dates, cutoff, eligible doses and counts for recorded intake, missed, skipped, unrecorded and review required. Keep the upcoming task preview separate.
+3. Download the displayed plan result as CSV. Changing plan or range invalidates the previous export until the new result loads.
 
 Success:
 
-- Export is available in Excel or CSV
+- The downloaded counts, rate and cutoff match the displayed plan. No eligible doses means no data and an empty CSV rate. Eligible doses with no recorded intake means 0.00%.
 
 Error:
 
-- Show export failure and retry
+- Show report failure and retry without replacing the task preview or offering a stale CSV.
 
 ## 6. Doctor Web flow
 

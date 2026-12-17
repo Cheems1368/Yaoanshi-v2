@@ -578,7 +578,7 @@ Columns:
 | `patient_id` | `BIGINT` | No |  | `IDX_checkin_patient` | owner patient |
 | `operator_type` | `VARCHAR(20)` | No |  |  | `PATIENT`, `FAMILY`, `SYSTEM` |
 | `operator_id` | `BIGINT` | No |  |  | app account id or system id |
-| `result` | `VARCHAR(20)` | No |  | `IDX_checkin_result` | `ON_TIME`, `DELAYED`, `MISSED`, `SKIPPED` |
+| `result` | `VARCHAR(20)` | No |  | `IDX_checkin_result` | `TAKEN` (timeliness unspecified), `ON_TIME`, `DELAYED`, `MISSED`, `SKIPPED` |
 | `actual_taken_at` | `DATETIME` | Yes |  |  | actual intake time |
 | `note` | `VARCHAR(255)` | Yes |  |  | short note |
 | `skip_reason` | `VARCHAR(255)` | Yes |  |  | optional |
@@ -1347,8 +1347,16 @@ Review contract (1.9)
 | `PUT` | `/admin-api/medication-plans/{id}` | pharmacist | update DTO | updated plan | create a new version, perform activation only for ACTIVE |
 | `POST` | `/admin-api/medication-plans/{id}/activate` | pharmacist | optional `PlanActivationRequest` | active plan summary | validate dose changes, screen, activate, generate tasks, transfer and audit atomically |
 | `GET` | `/admin-api/medication-plans/{id}/tasks` | pharmacist | date range | task list | none |
-| `GET` | `/admin-api/medication-plans/{id}/adherence-report` | pharmacist | range | export metadata / report | read-only export |
+| `GET` | `/admin-api/medication-plans/{id}/adherence-report` | pharmacist | `days` or explicit range | CSV string in `CommonResult.data` | read-only, selected plan only |
 | `GET` | `/admin-api/medication-plans/{id}/ddi-check` | pharmacist | none | `AdminDdiScreenResult` with `alerts: AdminDdiRiskCardDTO[]` and nullable `expectedActivePlanId` | screen persisted plan items against one another, active self-reports and patient health information |
+
+Recorded intake reporting (1.10)
+
+- Use one server cutoff per request. Include nondeleted, non-cancelled tasks for the tenant and patient whose Shanghai `task_date` is in the inclusive range and UTC `scheduled_at` is at or before the cutoff. Limit the plan report to the authorized plan. Patient summaries include past doses across versions.
+- Match nondeleted effective check-ins by tenant, patient and dose task. Count each eligible task once. A single record matching `last_effective_checkin_id` contributes to recorded intake for `TAKEN`, `ON_TIME` or `DELAYED`, or to missed or skipped for the corresponding explicit result. No effective record and no pointer means unrecorded. Unknown results, inconsistent pointers and multiple effective records require review.
+- `adherenceRate` is the recorded intake percentage, rounded half up to two decimals. The denominator includes all five categories. A zero denominator yields JSON null or a blank CSV field. `asOf` includes the UTC offset. Do not infer timeliness.
+- Patient detail retains `adherenceSummary.sevenDayAdherence` and `thirtyDayAdherence` and adds `sevenDay` and `thirtyDay` objects with the report fields except plan ID. Windows end today and begin 6 and 29 days earlier. Status is `AVAILABLE` if the 30-day denominator is positive, otherwise `NOT_AVAILABLE`. Each window uses its own denominator.
+- Plan CSV columns are `planId,from,to,totalTasks,completedTasks,adherenceRate,missedTasks,skippedTasks,unrecordedTasks,reviewTasks,asOf`. The original six columns retain their positions. Counts now use eligible doses and valid recorded intake. Accept `days=7` or `days=30` (default 30), or ISO `dateFrom` and/or `dateTo`. Missing end defaults to today, missing start defaults to 29 days before the end for explicit ranges. Reject mixed modes, unsupported windows, invalid dates and reversed ranges.
 
 Plan activation screening
 

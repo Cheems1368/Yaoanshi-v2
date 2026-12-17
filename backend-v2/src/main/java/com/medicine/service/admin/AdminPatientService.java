@@ -8,7 +8,6 @@ import com.medicine.api.dto.identity.AdminPatientDetailDTO;
 import com.medicine.api.dto.identity.AdminPatientListItemDTO;
 import com.medicine.api.dto.identity.AdminPatientUpdateRequest;
 import com.medicine.api.dto.identity.FamilyBindingSummaryDTO;
-import com.medicine.api.dto.identity.PatientAdherenceSummaryDTO;
 import com.medicine.common.exception.BusinessException;
 import com.medicine.common.exception.ErrorCode;
 import com.medicine.common.model.PageResult;
@@ -52,6 +51,7 @@ public class AdminPatientService {
     private final MedicationPlanMapper medicationPlanMapper;
     private final ProfessionalIdentityService professionalIdentityService;
     private final ObjectMapper objectMapper;
+    private final AdminMedicationAdherenceService adherenceService;
 
     public AdminPatientService(
             PatientMapper patientMapper,
@@ -60,7 +60,8 @@ public class AdminPatientService {
             Abcd2AssessmentMapper abcd2AssessmentMapper,
             MedicationPlanMapper medicationPlanMapper,
             ProfessionalIdentityService professionalIdentityService,
-            ObjectMapper objectMapper
+            ObjectMapper objectMapper,
+            AdminMedicationAdherenceService adherenceService
     ) {
         this.patientMapper = patientMapper;
         this.patientFamilyBindingMapper = patientFamilyBindingMapper;
@@ -69,6 +70,7 @@ public class AdminPatientService {
         this.medicationPlanMapper = medicationPlanMapper;
         this.professionalIdentityService = professionalIdentityService;
         this.objectMapper = objectMapper;
+        this.adherenceService = adherenceService;
     }
 
     public PageResult<AdminPatientListItemDTO> getPatients(JwtClaims claims, String keyword, int pageNo, int pageSize) {
@@ -91,15 +93,13 @@ public class AdminPatientService {
 
     public AdminPatientDetailDTO getPatientDetail(JwtClaims claims, Long patientId) {
         PharmacistProfile pharmacistProfile = professionalIdentityService.getOrCreatePharmacistProfile(claims);
-        Patient patient = requirePatient(claims.getTenantId(), patientId);
-        ensurePatientEditableByPharmacist(patient, pharmacistProfile);
+        Patient patient = requireAccessiblePatient(claims.getTenantId(), patientId, pharmacistProfile);
         return buildDetailDto(claims.getTenantId(), patient);
     }
 
     public AdminPatientDetailDTO updatePatient(JwtClaims claims, Long patientId, AdminPatientUpdateRequest request) {
         PharmacistProfile pharmacistProfile = professionalIdentityService.getOrCreatePharmacistProfile(claims);
-        Patient patient = requirePatient(claims.getTenantId(), patientId);
-        ensurePatientEditableByPharmacist(patient, pharmacistProfile);
+        Patient patient = requireAccessiblePatient(claims.getTenantId(), patientId, pharmacistProfile);
 
         Map<String, Object> beforeMedicalHistory = parseMedicalHistory(patient.getMedicalHistoryJson());
         Map<String, Object> mergedMedicalHistory = mergeMedicalHistory(beforeMedicalHistory, request.getMedicalHistory(), request.getAbcd2Input());
@@ -190,7 +190,7 @@ public class AdminPatientService {
         ));
         detail.setFamilyBindings(loadFamilyBindings(tenantId, patient.getId()));
         detail.setLatestAbcd2Assessment(toAssessmentDto(abcd2AssessmentMapper.selectLatestByPatientId(tenantId, patient.getId())));
-        detail.setAdherenceSummary(buildAdherenceSummary());
+        detail.setAdherenceSummary(adherenceService.summarizePatient(tenantId, patient.getId()));
         MedicationPlan latestPlan = medicationPlanMapper.selectLatestByPatientId(tenantId, patient.getId());
         if (latestPlan != null) {
             detail.setLatestMedicationPlanId(latestPlan.getId());
@@ -213,14 +213,6 @@ public class AdminPatientService {
             dto.setAuthorizedAt(formatDateTime(binding.getAuthorizedAt()));
             return dto;
         }).toList();
-    }
-
-    private PatientAdherenceSummaryDTO buildAdherenceSummary() {
-        PatientAdherenceSummaryDTO summary = new PatientAdherenceSummaryDTO();
-        summary.setStatus("NOT_AVAILABLE");
-        summary.setSevenDayAdherence(null);
-        summary.setThirtyDayAdherence(null);
-        return summary;
     }
 
     private Abcd2AssessmentDTO toAssessmentDto(Abcd2Assessment assessment) {
@@ -370,13 +362,15 @@ public class AdminPatientService {
         return patient;
     }
 
-    private void ensurePatientEditableByPharmacist(Patient patient, PharmacistProfile pharmacistProfile) {
+    Patient requireAccessiblePatient(Long tenantId, Long patientId, PharmacistProfile pharmacistProfile) {
+        Patient patient = requirePatient(tenantId, patientId);
         if (patient.getBoundByPharmacistId() != null && !patient.getBoundByPharmacistId().equals(pharmacistProfile.getId())) {
             throw new BusinessException(
                     ErrorCode.PATIENT_MANAGEMENT_PERMISSION_DENIED.getCode(),
                     ErrorCode.PATIENT_MANAGEMENT_PERMISSION_DENIED.getMessage()
             );
         }
+        return patient;
     }
 
     private Map<String, Object> parseMedicalHistory(String medicalHistoryJson) {

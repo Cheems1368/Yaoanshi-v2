@@ -21,10 +21,9 @@
         <p>启用时间：{{ displayDate(form.confirmedAt) }}</p>
       </article>
       <article class="summary-card">
-        <span class="card-label">近 7 天任务</span>
+        <span class="card-label">未来 7 天任务</span>
         <strong>{{ taskRows.length }}</strong>
         <p>默认展示今天起 7 天内任务</p>
-        <p>依从报告：{{ adherenceReport ? '已生成' : '待生成' }}</p>
       </article>
     </div>
 
@@ -142,8 +141,9 @@
     <section class="tasks-section">
       <div class="section-header">
         <h4>未来 7 天任务</h4>
-        <el-button :disabled="!form.id" @click="reloadDerivedData">刷新任务与报表</el-button>
+        <el-button :disabled="!form.id || loading" :loading="tasksLoading" @click="loadTasks(form.id)">刷新任务</el-button>
       </div>
+      <el-alert v-if="tasksError" type="error" :closable="false" :title="tasksError" show-icon />
       <div class="table-scroll pro-table-scroll">
         <el-table :data="taskRows" border table-layout="auto" empty-text="暂无任务">
           <el-table-column prop="scheduledAt" label="计划时间" min-width="180">
@@ -161,10 +161,22 @@
 
     <section class="report-section">
       <div class="section-header">
-        <h4>依从性报表</h4>
+        <h4>本计划用药依从性</h4>
+        <el-button :disabled="!adherenceReport || loading" @click="downloadReport">下载 CSV</el-button>
       </div>
-      <pre v-if="adherenceReport" class="report-box">{{ adherenceReport }}</pre>
-      <el-empty v-else description="启用计划后可查看报表摘要" />
+      <template v-if="form.id">
+        <el-radio-group v-model="reportDays" :disabled="loading" aria-label="本计划统计范围" @change="loadReport(form.id)">
+          <el-radio-button :label="7">近 7 天</el-radio-button>
+          <el-radio-button :label="30">近 30 天</el-radio-button>
+        </el-radio-group>
+        <p v-if="reportLoading" role="status">正在加载报表</p>
+        <div v-else-if="reportError" class="report-error">
+          <el-alert type="error" :closable="false" :title="reportError" show-icon />
+          <el-button :disabled="loading" @click="loadReport(form.id)">重试报表</el-button>
+        </div>
+        <AdherenceWindow v-else-if="adherenceReport" :stats="adherenceReport.stats" />
+      </template>
+      <el-empty v-else description="保存计划后可查看报表" />
     </section>
   </section>
 </template>
@@ -174,6 +186,7 @@ import { computed, onBeforeUnmount, reactive, ref, shallowRef, watch } from 'vue
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import AdminDdiRiskCardList from '@/components/ddi/AdminDdiRiskCardList.vue'
+import AdherenceWindow from '@/views/patients/AdherenceWindow.vue'
 import {
   activateMedicationPlan,
   createMedicationPlan,
@@ -207,7 +220,15 @@ const saving = ref(false)
 const activating = ref(false)
 const errorMessage = ref('')
 const taskRows = ref([])
-const adherenceReport = ref('')
+const tasksLoading = ref(false)
+const tasksError = ref('')
+const reportDays = ref(7)
+const reportLoading = ref(false)
+const reportError = ref('')
+const adherenceReport = shallowRef(null)
+let planRequest = 0
+let tasksRequest = 0
+let reportRequest = 0
 
 const ddiDialogVisible = ref(false)
 const pendingDdiAlerts = ref([])
@@ -266,8 +287,8 @@ const currentPlanLabel = computed(() => {
 const hydratePlan = (plan) => {
   clearCheck()
   if (form.id !== plan?.id) {
-    taskRows.value = []
-    adherenceReport.value = ''
+    clearDerivedData()
+    reportDays.value = 7
   }
   form.id = plan?.id || null
   form.versionNo = plan?.versionNo || null
@@ -302,8 +323,6 @@ const hydratePlan = (plan) => {
 
 const resetDraft = () => {
   errorMessage.value = ''
-  taskRows.value = []
-  adherenceReport.value = ''
   hydratePlan({
     status: 'DRAFT',
     sourceType: 'MANUAL',
@@ -372,8 +391,11 @@ const applyTransferPrefill = async () => {
 }
 
 const loadPlan = async (planId) => {
+  const request = ++planRequest
   clearCheck()
+  clearDerivedData()
   if (!planId) {
+    loading.value = false
     resetDraft()
     await applyTransferPrefill()
     return
@@ -382,45 +404,107 @@ const loadPlan = async (planId) => {
   errorMessage.value = ''
   try {
     const response = await getMedicationPlan(planId)
+    if (disposed || request !== planRequest) return
     hydratePlan(response.data)
-    await loadDerivedData(response.data.id)
+    loadDerivedData(response.data.id)
   } catch (error) {
-    errorMessage.value = error.message || '用药计划加载失败，请稍后重试'
+    if (disposed || request !== planRequest) return
     resetDraft()
+    errorMessage.value = error.message || '用药计划加载失败，请稍后重试'
   } finally {
-    loading.value = false
+    if (request === planRequest) loading.value = false
   }
   await applyTransferPrefill()
 }
 
-const loadDerivedData = async (planId) => {
-  if (!planId) {
-    taskRows.value = []
-    adherenceReport.value = ''
-    return
-  }
+const clearDerivedData = () => {
+  tasksRequest++
+  reportRequest++
+  taskRows.value = []
+  tasksLoading.value = false
+  tasksError.value = ''
+  adherenceReport.value = null
+  reportLoading.value = false
+  reportError.value = ''
+}
+
+const loadDerivedData = (planId) => {
+  loadTasks(planId)
+  loadReport(planId)
+}
+
+const loadTasks = async (planId) => {
+  if (!planId) return
+  const request = ++tasksRequest
+  tasksLoading.value = true
+  tasksError.value = ''
   const today = new Date()
   const dateFrom = formatDateOnly(today)
   const dateTo = formatDateOnly(new Date(today.getTime() + 6 * 24 * 60 * 60 * 1000))
-  const [tasksResponse, reportResponse] = await Promise.all([
-    getMedicationPlanTasks(planId, { dateFrom, dateTo }),
-    getMedicationPlanAdherenceReport(planId, { dateFrom, dateTo })
-  ])
-  if (form.id !== planId) return
-  taskRows.value = tasksResponse.data || []
-  adherenceReport.value = reportResponse.data || ''
+  try {
+    const { data } = await getMedicationPlanTasks(planId, { dateFrom, dateTo })
+    if (!disposed && request === tasksRequest) taskRows.value = data || []
+  } catch {
+    if (!disposed && request === tasksRequest) tasksError.value = '任务加载失败，请重试'
+  } finally {
+    if (request === tasksRequest) tasksLoading.value = false
+  }
+}
+
+const reportCountFields = ['totalTasks', 'completedTasks', 'missedTasks', 'skippedTasks', 'unrecordedTasks', 'reviewTasks']
+
+const parseReport = (csv, planId) => {
+  const [header, row, extra] = csv.trim().split(/\r?\n/)
+  if (!row || extra) return null
+  const values = row.split(',')
+  const fields = header.split(',')
+  if (values.length !== fields.length) return null
+  const stats = Object.fromEntries(fields.map((key, index) => [key, values[index]]))
+  if (stats.planId !== String(planId) || !stats.from || !stats.to || Number.isNaN(Date.parse(stats.asOf))) return null
+  for (const key of reportCountFields) {
+    if (!/^\d+$/.test(stats[key])) return null
+    stats[key] = Number(stats[key])
+  }
+  if (stats.totalTasks > 0 && (!stats.adherenceRate || !Number.isFinite(Number(stats.adherenceRate)))) return null
+  return stats
+}
+
+const loadReport = async (planId) => {
+  if (!planId) return
+  const request = ++reportRequest
+  const days = reportDays.value
+  adherenceReport.value = null
+  reportLoading.value = true
+  reportError.value = ''
+  try {
+    const { data: csv } = await getMedicationPlanAdherenceReport(planId, days)
+    if (disposed || request !== reportRequest || form.id !== planId || reportDays.value !== days) return
+    const stats = typeof csv === 'string' && parseReport(csv, planId)
+    if (!stats) {
+      reportError.value = '报表格式异常，请重试'
+      return
+    }
+    adherenceReport.value = { csv, stats, days, planId }
+  } catch {
+    if (!disposed && request === reportRequest) reportError.value = '报表加载失败，请重试'
+  } finally {
+    if (request === reportRequest) reportLoading.value = false
+  }
+}
+
+const downloadReport = () => {
+  const report = adherenceReport.value
+  if (!report || report.planId !== form.id || report.days !== reportDays.value || loading.value) return
+  const url = URL.createObjectURL(new Blob([report.csv], { type: 'text/csv;charset=utf-8' }))
+  const link = document.createElement('a')
+  link.href = url
+  link.download = `adherence-plan-${report.planId}-${report.days}d.csv`
+  link.click()
+  setTimeout(() => URL.revokeObjectURL(url), 0)
 }
 
 const reloadCurrentPlan = async () => {
   await loadPlan(props.latestPlanId || form.id)
-}
-
-const reloadDerivedData = async () => {
-  try {
-    await loadDerivedData(form.id)
-  } catch (error) {
-    errorMessage.value = error.message || '计划任务加载失败，请稍后重试'
-  }
 }
 
 const addItem = () => {
@@ -484,7 +568,7 @@ const persistPlan = async (status) => {
       : await createMedicationPlan(payload)
     hydratePlan(response.data)
     emit('plan-updated', response.data)
-    await loadDerivedData(response.data.id)
+    loadDerivedData(response.data.id)
     ElMessage.success(status === 'ACTIVE' ? '用药计划已保存并启用' : '用药计划草稿已保存')
   } catch (error) {
     errorMessage.value = error.message || '用药计划保存失败，请稍后重试'
@@ -512,6 +596,7 @@ const saveAndActivate = async () => {
     savedId = response.data.id
     hydratePlan(response.data)
     emit('plan-updated', response.data)
+    loadDerivedData(response.data.id)
   } catch (error) {
     errorMessage.value = error.message || '用药计划保存失败，请稍后重试'
     return
@@ -585,7 +670,7 @@ const doActivate = async () => {
     const response = await activateMedicationPlan(planId, dosageConfirmations, expectedActivePlanId)
     if (planId !== form.id) return
     hydratePlan(response.data)
-    await loadDerivedData(response.data.id)
+    loadDerivedData(response.data.id)
     emit('plan-updated', response.data)
     ElMessage.success('当前版本已启用')
   } catch (error) {
@@ -670,10 +755,10 @@ const toPickerValue = (value) => {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`
 }
 
-const formatDateOnly = (date) => {
-  const pad = (input) => String(input).padStart(2, '0')
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
-}
+const taskPreviewDateFormat = new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit'
+})
+const formatDateOnly = (date) => taskPreviewDateFormat.format(date)
 
 watch(form, () => {
   if (pendingCheck.value) clearCheck()
@@ -682,7 +767,7 @@ watch(form, () => {
 watch(
   () => props.latestPlanId,
   async (planId) => {
-    if (!planId || planId !== form.id) await loadPlan(planId)
+    if (loading.value || !planId || planId !== form.id) await loadPlan(planId)
   },
   { immediate: true }
 )
@@ -763,8 +848,7 @@ watch(
 }
 
 .summary-card,
-.item-card,
-.report-box {
+.item-card {
   padding: 16px;
   border: 1px solid var(--pro-border-color);
   border-radius: var(--pro-radius-md);
@@ -777,11 +861,18 @@ watch(
   gap: 8px;
 }
 
-.report-box {
+.report-section,
+.report-error {
+  display: grid;
+  gap: 12px;
+}
+
+.report-error {
+  justify-items: start;
+}
+
+.report-section p {
   margin: 0;
-  overflow: auto;
-  white-space: pre-wrap;
-  font-family: Consolas, Monaco, monospace;
 }
 
 @media (max-width: 1024px) {

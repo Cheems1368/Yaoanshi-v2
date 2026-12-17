@@ -37,7 +37,8 @@ class MedicationPlanCutoverTest {
         var screen = mock(AppDdiScreeningService.class);
         var orders = mock(HelpOrderMapper.class);
         var service = new AdminMedicationPlanService(plans, items, events, tasks, identity, screen,
-                orders, mock(AdminSelfReportedMedicationService.class), new ObjectMapper());
+                orders, mock(AdminSelfReportedMedicationService.class), new ObjectMapper(),
+                mock(AdminMedicationAdherenceService.class), mock(AdminPatientService.class));
         var claims = new JwtClaims();
         claims.setTenantId(1L);
         when(identity.getOrCreatePharmacistProfile(claims)).thenReturn(new PharmacistProfile());

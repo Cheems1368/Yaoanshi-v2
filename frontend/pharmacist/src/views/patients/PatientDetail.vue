@@ -171,21 +171,21 @@
           <el-empty v-else description="暂无亲情号绑定" />
         </article>
 
-        <article class="panel">
+        <article class="panel adherence-summary">
           <div class="panel-header">
-            <h3>依从性摘要</h3>
-            <span>展示最近返回的依从性概览</span>
+            <h3>用药依从性摘要</h3>
+            <span>跨计划汇总</span>
           </div>
-          <div class="placeholder-box">
-            <strong>{{ detail.adherenceSummary?.status || 'NOT_AVAILABLE' }}</strong>
-            <p>7 天依从性: {{ displayAdherence(detail.adherenceSummary?.sevenDayAdherence) }}</p>
-            <p>30 天依从性: {{ displayAdherence(detail.adherenceSummary?.thirtyDayAdherence) }}</p>
+          <div class="adherence-windows">
+            <AdherenceWindow label="近 7 天" :stats="detail.adherenceSummary?.sevenDay" />
+            <AdherenceWindow label="近 30 天" :stats="detail.adherenceSummary?.thirtyDay" />
           </div>
         </article>
       </section>
 
       <section ref="planSectionRef">
         <MedicationPlanPanel
+          :key="detail.id"
           :patient-id="detail.id"
           :latest-plan-id="detail.latestMedicationPlanId"
           @plan-updated="handlePlanUpdated"
@@ -200,6 +200,7 @@ import { computed, nextTick, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { getPatientDetail, updatePatient } from '@/modules/pharmacist/api/patients'
+import AdherenceWindow from '@/views/patients/AdherenceWindow.vue'
 import MedicationPlanPanel from '@/views/patients/MedicationPlanPanel.vue'
 
 const route = useRoute()
@@ -210,6 +211,7 @@ const saving = ref(false)
 const errorMessage = ref('')
 const detail = ref(null)
 const planSectionRef = ref(null)
+let detailRequest = 0
 
 const form = reactive({
   name: '',
@@ -262,9 +264,11 @@ const hydrateForm = (payload) => {
 }
 
 const loadDetail = async () => {
+  const request = ++detailRequest
   if (!patientId.value) {
     errorMessage.value = '缺少患者 ID，无法加载详情'
     detail.value = null
+    loading.value = false
     return
   }
 
@@ -272,13 +276,15 @@ const loadDetail = async () => {
   errorMessage.value = ''
   try {
     const response = await getPatientDetail(patientId.value)
+    if (request !== detailRequest) return
     detail.value = response.data
     hydrateForm(response.data)
   } catch (error) {
+    if (request !== detailRequest) return
     detail.value = null
     errorMessage.value = error.message || '患者详情加载失败，请稍后重试'
   } finally {
-    loading.value = false
+    if (request === detailRequest) loading.value = false
   }
 }
 
@@ -322,9 +328,7 @@ const goBack = () => {
   router.push('/patient/list')
 }
 
-const displayAdherence = (value) => (value == null ? '暂无数据' : `${value}%`)
-
-const handlePlanUpdated = (plan) => {
+const handlePlanUpdated = async (plan) => {
   if (!detail.value || !plan) {
     return
   }
@@ -333,6 +337,16 @@ const handlePlanUpdated = (plan) => {
   detail.value.latestMedicationPlanStatus = plan.status
   detail.value.latestMedicationPlanVersionNo = plan.versionNo
   detail.value.latestMedicationPlanConfirmedAt = plan.confirmedAt
+  if (plan.status !== 'ACTIVE') return
+  const patient = detail.value
+  try {
+    const { data } = await getPatientDetail(patient.id)
+    if (detail.value === patient && Number(patientId.value) === patient.id && patient.latestMedicationPlanId === plan.id) {
+      patient.adherenceSummary = data.adherenceSummary
+    }
+  } catch {
+    if (detail.value === patient && patient.latestMedicationPlanId === plan.id) patient.adherenceSummary = null
+  }
 }
 
 const maybeScrollToPlan = async () => {
@@ -356,6 +370,7 @@ watch(
 <style lang="scss" scoped>
 .page-shell {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 24px;
 }
 
@@ -371,8 +386,7 @@ watch(
 .page-header h2,
 .panel-header h3,
 .summary-card strong,
-.binding-item strong,
-.placeholder-box strong {
+.binding-item strong {
   margin: 0;
   color: var(--pro-text-primary);
 }
@@ -381,7 +395,6 @@ watch(
 .panel-header span,
 .summary-card p,
 .binding-item span,
-.placeholder-box p,
 .card-label {
   margin: 0;
   color: var(--pro-text-secondary);
@@ -435,9 +448,14 @@ watch(
   margin-top: 16px;
 }
 
+.adherence-windows {
+  display: grid;
+  gap: 12px;
+  margin-top: 16px;
+}
+
 .binding-item,
-.snapshot-box,
-.placeholder-box {
+.snapshot-box {
   display: grid;
   gap: 8px;
   padding: 16px;

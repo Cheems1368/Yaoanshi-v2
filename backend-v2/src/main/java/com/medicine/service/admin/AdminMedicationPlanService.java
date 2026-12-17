@@ -2,6 +2,7 @@ package com.medicine.service.admin;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.medicine.api.dto.ddi.AdminDdiScreenResult;
+import com.medicine.api.dto.medication.DoseAdherenceDTO;
 import com.medicine.api.dto.medication.DoseTaskDTO;
 import com.medicine.api.dto.medication.MedicationPlanDTO;
 import com.medicine.api.dto.medication.PlanActivationRequest;
@@ -9,6 +10,7 @@ import com.medicine.api.dto.medication.PlanActivationRequest.DosageConfirmation;
 import com.medicine.common.exception.BusinessException;
 import com.medicine.common.exception.ErrorCode;
 import com.medicine.domain.common.BaseEntity;
+import com.medicine.domain.identity.PharmacistProfile;
 import com.medicine.domain.medication.MedicationDoseTask;
 import com.medicine.domain.medication.MedicationPlan;
 import com.medicine.domain.medication.MedicationPlanEvent;
@@ -55,6 +57,8 @@ public class AdminMedicationPlanService {
     private final HelpOrderMapper helpOrderMapper;
     private final AdminSelfReportedMedicationService reports;
     private final ObjectMapper objectMapper;
+    private final AdminMedicationAdherenceService adherenceService;
+    private final AdminPatientService patientService;
 
     public AdminMedicationPlanService(
             MedicationPlanMapper medicationPlanMapper,
@@ -65,7 +69,9 @@ public class AdminMedicationPlanService {
             AppDdiScreeningService appDdiScreeningService,
             HelpOrderMapper helpOrderMapper,
             AdminSelfReportedMedicationService reports,
-            ObjectMapper objectMapper
+            ObjectMapper objectMapper,
+            AdminMedicationAdherenceService adherenceService,
+            AdminPatientService patientService
     ) {
         this.medicationPlanMapper = medicationPlanMapper;
         this.medicationPlanItemMapper = medicationPlanItemMapper;
@@ -76,6 +82,8 @@ public class AdminMedicationPlanService {
         this.helpOrderMapper = helpOrderMapper;
         this.reports = reports;
         this.objectMapper = objectMapper;
+        this.adherenceService = adherenceService;
+        this.patientService = patientService;
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
@@ -220,16 +228,17 @@ public class AdminMedicationPlanService {
         return medicationDoseTaskMapper.selectByPlanIdAndDateRange(tenant(claims), id, from, to).stream().map(this::toDoseTaskDto).toList();
     }
 
-    public String buildAdherenceReport(JwtClaims claims, Long id, String dateFrom, String dateTo) {
-        professionalIdentityService.getOrCreatePharmacistProfile(claims);
-        LocalDate from = StringUtils.hasText(dateFrom) ? LocalDate.parse(dateFrom) : LocalDate.now().minusDays(30);
-        LocalDate to = StringUtils.hasText(dateTo) ? LocalDate.parse(dateTo) : LocalDate.now();
-        List<MedicationDoseTask> tasks = medicationDoseTaskMapper.selectByPlanIdAndDateRange(tenant(claims), id, from, to);
-        long completed = tasks.stream().filter(task -> "COMPLETED".equals(task.getStatus())).count();
-        long total = tasks.size();
-        double adherence = total == 0 ? 0 : (completed * 100.0d / total);
-        return "planId,from,to,totalTasks,completedTasks,adherenceRate\n"
-                + id + "," + from + "," + to + "," + total + "," + completed + "," + String.format("%.2f", adherence);
+    public String buildAdherenceReport(JwtClaims claims, Long id, String days, String dateFrom, String dateTo) {
+        PharmacistProfile pharmacist = professionalIdentityService.getOrCreatePharmacistProfile(claims);
+        MedicationPlan plan = requirePlan(claims, id);
+        patientService.requireAccessiblePatient(tenant(claims), plan.getPatientId(), pharmacist);
+        DoseAdherenceDTO summary = adherenceService.summarizePlan(tenant(claims), plan.getPatientId(), plan.getId(),
+                days, dateFrom, dateTo);
+        return "planId,from,to,totalTasks,completedTasks,adherenceRate,missedTasks,skippedTasks,unrecordedTasks,reviewTasks,asOf\n"
+                + id + "," + summary.from() + "," + summary.to() + "," + summary.totalTasks() + "," + summary.completedTasks()
+                + "," + (summary.adherenceRate() == null ? "" : summary.adherenceRate().toPlainString())
+                + "," + summary.missedTasks() + "," + summary.skippedTasks() + "," + summary.unrecordedTasks()
+                + "," + summary.reviewTasks() + "," + summary.asOf();
     }
 
     private void activateInternal(JwtClaims claims, MedicationPlan plan, List<MedicationPlanItem> items,

@@ -12,22 +12,26 @@ import com.medicine.domain.identity.Patient;
 import com.medicine.domain.identity.PatientAdminListRow;
 import com.medicine.domain.identity.PatientFamilyBinding;
 import com.medicine.domain.identity.PharmacistProfile;
+import com.medicine.domain.medication.DoseAdherenceRow;
 import com.medicine.repository.assessment.Abcd2AssessmentMapper;
 import com.medicine.repository.identity.PharmacistProfileMapper;
 import com.medicine.repository.identity.PatientFamilyBindingMapper;
 import com.medicine.repository.identity.PatientMapper;
+import com.medicine.repository.medication.MedicationDoseTaskMapper;
 import com.medicine.repository.medication.MedicationPlanMapper;
 import com.medicine.service.auth.JwtClaims;
 import com.medicine.service.auth.ProfessionalIdentityService;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
-import org.mockito.InjectMocks;
 import org.mockito.Mock;
-import org.mockito.Spy;
 import org.mockito.junit.jupiter.MockitoExtension;
 
+import java.time.Clock;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.ZoneOffset;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -60,12 +64,19 @@ class AdminPatientServiceTest {
 
     @Mock
     private ProfessionalIdentityService professionalIdentityService;
+    @Mock
+    private MedicationDoseTaskMapper adherenceTasks;
 
-    @Spy
-    private ObjectMapper objectMapper = new ObjectMapper();
-
-    @InjectMocks
+    private final ObjectMapper objectMapper = new ObjectMapper();
     private AdminPatientService adminPatientService;
+
+    @BeforeEach
+    void setUp() {
+        var adherenceService = new AdminMedicationAdherenceService(adherenceTasks,
+                Clock.fixed(Instant.parse("2026-12-16T18:00:00Z"), ZoneOffset.UTC));
+        adminPatientService = new AdminPatientService(patientMapper, patientFamilyBindingMapper, pharmacistProfileMapper,
+                abcd2AssessmentMapper, medicationPlanMapper, professionalIdentityService, objectMapper, adherenceService);
+    }
 
     @Test
     void shouldReturnPatientsWithMaskedMobileAndPendingFields() {
@@ -126,12 +137,32 @@ class AdminPatientServiceTest {
         when(patientFamilyBindingMapper.selectActiveByPatientId(1L, 3001L)).thenReturn(List.of(binding));
         when(abcd2AssessmentMapper.selectLatestByPatientId(1L, 3001L)).thenReturn(assessment);
         when(medicationPlanMapper.selectLatestByPatientId(1L, 3001L)).thenReturn(null);
+        LocalDate from = LocalDate.parse("2026-11-18");
+        LocalDate to = LocalDate.parse("2026-12-17");
+        LocalDateTime cutoff = LocalDateTime.parse("2026-12-16T18:00:00");
+        when(adherenceTasks.selectAdherenceRows(1L, 3001L, null, from, to, cutoff)).thenReturn(List.of(
+                new DoseAdherenceRow(from, 1L, 1, 1L, "ON_TIME"),
+                new DoseAdherenceRow(LocalDate.parse("2026-12-11"), 2L, 1, 2L, "MISSED"),
+                new DoseAdherenceRow(to, null, 0, null, null)
+        ));
 
         AdminPatientDetailDTO detail = adminPatientService.getPatientDetail(claims, 3001L);
 
         assertThat(detail.getFamilyBindings()).hasSize(1);
         assertThat(detail.getLatestAbcd2Assessment().getRiskLevel()).isEqualTo("MEDIUM");
         assertThat(detail.getAbcd2Input().getClinicalFeature()).isEqualTo("UNILATERAL_WEAKNESS");
+        var adherence = detail.getAdherenceSummary();
+        assertThat(adherence.getStatus()).isEqualTo("AVAILABLE");
+        assertThat(adherence.getSevenDayAdherence()).isEqualTo(0.0);
+        assertThat(adherence.getThirtyDayAdherence()).isEqualTo(33.33);
+        assertThat(adherence.getSevenDay().from()).isEqualTo("2026-12-11");
+        assertThat(adherence.getThirtyDay().from()).isEqualTo("2026-11-18");
+        assertThat(adherence.getSevenDay().asOf()).isEqualTo("2026-12-17T02:00:00+08:00");
+        assertThat(adherence.getThirtyDay().asOf()).isEqualTo(adherence.getSevenDay().asOf());
+        assertThat(adherence.getSevenDay().totalTasks()).isEqualTo(2);
+        assertThat(adherence.getThirtyDay().totalTasks()).isEqualTo(3);
+        assertThat(adherence.getThirtyDay().completedTasks()).isEqualTo(1);
+        verify(adherenceTasks).selectAdherenceRows(1L, 3001L, null, from, to, cutoff);
     }
 
     @Test
@@ -172,6 +203,9 @@ class AdminPatientServiceTest {
         verify(abcd2AssessmentMapper).insert(any(Abcd2Assessment.class));
         assertThat(detail.getResponsiblePharmacistId()).isEqualTo(9001L);
         assertThat(detail.getAbcd2Input().getDiabetes()).isTrue();
+        assertThat(detail.getAdherenceSummary().getStatus()).isEqualTo("NOT_AVAILABLE");
+        assertThat(detail.getAdherenceSummary().getSevenDayAdherence()).isNull();
+        assertThat(detail.getAdherenceSummary().getThirtyDay().adherenceRate()).isNull();
     }
 
     @Test

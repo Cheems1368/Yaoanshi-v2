@@ -1,5 +1,6 @@
 package com.medicine.repository.medication;
 
+import com.medicine.domain.medication.DoseAdherenceRow;
 import com.medicine.domain.medication.MedicationDoseTask;
 import org.apache.ibatis.annotations.Insert;
 import org.apache.ibatis.annotations.Mapper;
@@ -90,6 +91,33 @@ public interface MedicationDoseTaskMapper {
             @Param("patientId") Long patientId,
             @Param("dateFrom") LocalDate dateFrom,
             @Param("dateTo") LocalDate dateTo
+    );
+
+    @Select("""
+            <script>
+            SELECT t.task_date, t.last_effective_checkin_id, COUNT(r.id) AS effective_records,
+                   MIN(r.id) AS effective_checkin_id, MIN(r.result) AS result
+            FROM medication_dose_task t
+            LEFT JOIN medication_checkin_record r
+              ON r.dose_task_id = t.id AND r.tenant_id = t.tenant_id AND r.patient_id = t.patient_id
+              AND r.deleted = 0 AND r.is_effective = 1
+            WHERE t.tenant_id = #{tenantId} AND t.patient_id = #{patientId}
+              AND t.deleted = 0 AND t.status != 'CANCELLED'
+              AND t.task_date BETWEEN #{dateFrom} AND #{dateTo}
+              AND t.scheduled_at &lt;= #{cutoffUtc}
+            <if test="planId != null">
+              AND t.plan_id = #{planId}
+            </if>
+            GROUP BY t.id, t.task_date, t.last_effective_checkin_id
+            </script>
+            """)
+    List<DoseAdherenceRow> selectAdherenceRows(
+            @Param("tenantId") Long tenantId,
+            @Param("patientId") Long patientId,
+            @Param("planId") Long planId,
+            @Param("dateFrom") LocalDate dateFrom,
+            @Param("dateTo") LocalDate dateTo,
+            @Param("cutoffUtc") LocalDateTime cutoffUtc
     );
 
     @Update("""
