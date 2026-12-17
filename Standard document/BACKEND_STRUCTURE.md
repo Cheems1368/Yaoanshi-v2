@@ -467,7 +467,8 @@ T4 OCR rules:
 
 Local OCR rules (2026-10-06):
 
-- `OcrService.performOcr(byte[], contentType)` and public prescription DTOs/endpoints stay unchanged; no schema migration.
+- The local OCR signature and endpoint paths are unchanged. The 1.9 review contract below supersedes the original DTOs without a schema migration.
+- 1.9 (2026-12-17): parse each recognizable table section or explicitly labeled row. Preserve reliable items on local ambiguity. For partial drafts, `structured_items_json` contains `{"items":[...],"reviewWarnings":["PARTIAL_RECOGNITION"]}`. Continue to read historical item arrays. Expose known codes as `PrescriptionDTO.ocrReviewWarnings`; an empty list does not prove completeness. `OCR_DONE` means prefilled only.
 - Every prefilled drug name/field and table header used for admission requires score `>= 0.90` and unambiguous row/column association. Lower-score optional fields stay empty; lower-score names do not create draft items. Overall admission score is the minimum of used text/header scores, not a calibrated clinical correctness probability.
 - Missing dosage, route and duration stay null. Drug specification is never substituted for dose. Frequency/route/dose in a usage cell are extracted only from explicit text; unknown layouts and merged/duplicate columns fall back to manual review.
 - Successful and failed records identify `RAPIDOCR_LOCAL`; manual cases retain a failure code and safe medication text only when its region is known. No valid items means no `OCR_DONE`; pharmacist confirmation remains authoritative.
@@ -1327,8 +1328,15 @@ Existing `/admin-api/system/auth/login`, `/refresh-token`, and `/logout` contrac
 |---|---|---|---|---|---|
 | `GET` | `/admin-api/prescriptions` | pharmacist | status query | paged prescriptions | none |
 | `GET` | `/admin-api/prescriptions/{id}` | pharmacist | none | `PrescriptionDTO` | none |
-| `POST` | `/admin-api/prescriptions/{id}/confirm` | pharmacist | confirmed items DTO | confirmed prescription | save items, run DDI, maybe generate plan |
+| `POST` | `/admin-api/prescriptions/{id}/confirm` | pharmacist | `originalItemCount`, `items[]` with `reviewed` | confirmed prescription | replace items and screen the submitted list for high-risk DDI |
 | `POST` | `/admin-api/prescriptions/{id}/reject` | pharmacist | reject DTO | result | update status, event log |
+
+Review contract (1.9)
+
+- Pharmacist detail resolves attachments through the tenant-scoped file lookup and signs a fresh download URL for each available object. Missing files or signing failures leave no usable link. Retry by fetching detail again. Do not reuse a stored expired signature.
+- All pending prescriptions require a positive JSON integer `originalItemCount` equal to the submitted array length. Each entry must have a nonblank string `drugName` and JSON boolean `reviewed: true`. Legacy requests without these declarations fail. Release callers and server together. These are request-level attestations, not independently measured image counts or stored audit fields.
+- Before changing items or screenings, return business code 400 for `PRESCRIPTION_REVIEW_COUNT_REQUIRED`, `PRESCRIPTION_REVIEW_COUNT_MISMATCH`, `PRESCRIPTION_REVIEW_DRUG_NAME_REQUIRED` or `PRESCRIPTION_REVIEW_ITEM_UNREVIEWED`. Malformed request bodies return `BAD_REQUEST`.
+- Confirm and reject lock the tenant prescription row and accept only `UPLOADED` or `OCR_DONE`. A completed review returns business code 409, `PRESCRIPTION_REVIEW_STATE_CONFLICT`. `DDI_CONFIRM_REQUIRED` commits the corrected draft and pending screenings together while keeping the prescription pending. Other failures roll back. Confirm risks and resubmit the reviewed items to finalize.
 
 #### Medication plan
 

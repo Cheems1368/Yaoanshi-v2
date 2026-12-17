@@ -1,5 +1,7 @@
 package com.medicine.service.admin;
 
+import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.medicine.api.dto.ddi.AdminDdiRiskCardDTO;
 import com.medicine.api.dto.prescription.DdiScreeningConfirmRequest;
 import com.medicine.api.dto.prescription.PrescriptionConfirmRequest;
@@ -25,11 +27,15 @@ import com.medicine.repository.prescription.PrescriptionOcrRecordMapper;
 import com.medicine.service.app.AppDdiScreeningService;
 import com.medicine.service.auth.JwtClaims;
 import com.medicine.service.auth.ProfessionalIdentityService;
+import com.medicine.service.storage.S3CompatibleObjectStorage;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
+import org.mockito.Spy;
 import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.math.BigDecimal;
@@ -42,6 +48,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
@@ -77,6 +84,12 @@ class AdminPrescriptionServiceTest {
     @Mock
     private AppDdiScreeningService appDdiScreeningService;
 
+    @Mock
+    private S3CompatibleObjectStorage objectStorage;
+
+    @Spy
+    private ObjectMapper objectMapper = new ObjectMapper();
+
     @InjectMocks
     private AdminPrescriptionService adminPrescriptionService;
 
@@ -95,12 +108,42 @@ class AdminPrescriptionServiceTest {
         assertThat(page.getList().get(0).getPatientName()).isEqualTo("Test Patient");
     }
 
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            {"items":[{"drugName":"Aspirin","reviewed":true}]} | PRESCRIPTION_REVIEW_COUNT_REQUIRED
+            {"originalItemCount":0,"items":[{"drugName":"Aspirin","reviewed":true}]} | PRESCRIPTION_REVIEW_COUNT_REQUIRED
+            {"originalItemCount":1.0,"items":[{"drugName":"Aspirin","reviewed":true}]} | PRESCRIPTION_REVIEW_COUNT_REQUIRED
+            {"originalItemCount":"1","items":[{"drugName":"Aspirin","reviewed":true}]} | PRESCRIPTION_REVIEW_COUNT_REQUIRED
+            {"originalItemCount":2,"items":[{"drugName":"Aspirin","reviewed":true}]} | PRESCRIPTION_REVIEW_COUNT_MISMATCH
+            {"originalItemCount":1,"items":[{"drugName":"Aspirin","reviewed":true},{"drugName":"Warfarin","reviewed":true}]} | PRESCRIPTION_REVIEW_COUNT_MISMATCH
+            {"originalItemCount":2,"items":[{"drugName":"Aspirin","reviewed":true},null]} | PRESCRIPTION_REVIEW_DRUG_NAME_REQUIRED
+            {"originalItemCount":2,"items":[{"drugName":"Aspirin","reviewed":true},{"drugName":" ","reviewed":true}]} | PRESCRIPTION_REVIEW_DRUG_NAME_REQUIRED
+            {"originalItemCount":1,"items":[{"drugName":1,"reviewed":true}]} | PRESCRIPTION_REVIEW_DRUG_NAME_REQUIRED
+            {"originalItemCount":1,"items":[{"drugName":"Aspirin"}]} | PRESCRIPTION_REVIEW_ITEM_UNREVIEWED
+            {"originalItemCount":1,"items":[{"drugName":"Aspirin","reviewed":false}]} | PRESCRIPTION_REVIEW_ITEM_UNREVIEWED
+            {"originalItemCount":1,"items":[{"drugName":"Aspirin","reviewed":"true"}]} | PRESCRIPTION_REVIEW_ITEM_UNREVIEWED
+            {"originalItemCount":1,"items":[{"drugName":"Aspirin","reviewed":1}]} | PRESCRIPTION_REVIEW_ITEM_UNREVIEWED
+            """)
+    void shouldRejectIncompleteReviewBeforeWriting(String json, String error) throws Exception {
+        PrescriptionConfirmRequest request = new ObjectMapper()
+                .disable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
+                .readValue(json, PrescriptionConfirmRequest.class);
+
+        assertThatThrownBy(() -> adminPrescriptionService.confirmPrescription(claims(), 401L, request))
+                .isInstanceOfSatisfying(BusinessException.class, failure -> {
+                    assertThat(failure.getCode()).isEqualTo(400);
+                    assertThat(failure).hasMessage(error);
+                });
+        verifyNoInteractions(professionalIdentityService, prescriptionMapper, prescriptionItemMapper,
+                ddiRuleMapper, ddiScreeningLogMapper);
+    }
+
     @Test
     void shouldBlockConfirmationWhenHighRiskDdiNeedsConfirmation() {
         JwtClaims claims = claims();
         Prescription prescription = prescription();
         when(professionalIdentityService.getOrCreatePharmacistProfile(claims)).thenReturn(profile());
-        when(prescriptionMapper.selectByIdAndTenant(1L, 401L)).thenReturn(prescription);
+        when(prescriptionMapper.selectByIdAndTenantForReview(1L, 401L)).thenReturn(prescription);
         when(ddiRuleMapper.selectActiveRules(1L)).thenReturn(List.of(highRiskRule()));
         when(ddiScreeningLogMapper.selectByPrescriptionId(1L, 401L)).thenReturn(List.of());
 
@@ -120,7 +163,7 @@ class AdminPrescriptionServiceTest {
         confirmedLog.setMatchedRuleId(601L);
         confirmedLog.setConfirmStatus("CONFIRMED_CONTINUE");
         when(professionalIdentityService.getOrCreatePharmacistProfile(claims)).thenReturn(profile());
-        when(prescriptionMapper.selectByIdAndTenant(1L, 401L)).thenReturn(prescription);
+        when(prescriptionMapper.selectByIdAndTenantForReview(1L, 401L)).thenReturn(prescription);
         when(ddiRuleMapper.selectActiveRules(1L)).thenReturn(List.of(highRiskRule()));
         when(ddiScreeningLogMapper.selectByPrescriptionId(1L, 401L)).thenReturn(List.of(confirmedLog));
         when(prescriptionOcrRecordMapper.selectLatestByPrescriptionId(1L, 401L)).thenReturn(ocrRecord("LOW_CONFIDENCE"));
@@ -172,7 +215,7 @@ class AdminPrescriptionServiceTest {
         Prescription prescription = prescription();
         DdiRule rule = highRiskRule();
         when(professionalIdentityService.getOrCreatePharmacistProfile(claims)).thenReturn(profile());
-        when(prescriptionMapper.selectByIdAndTenant(1L, 401L)).thenReturn(prescription);
+        when(prescriptionMapper.selectByIdAndTenantForReview(1L, 401L)).thenReturn(prescription);
         when(ddiRuleMapper.selectActiveRules(1L)).thenReturn(List.of(rule));
         when(ddiScreeningLogMapper.selectByPrescriptionId(1L, 401L)).thenReturn(List.of());
 
@@ -255,12 +298,57 @@ class AdminPrescriptionServiceTest {
     }
 
     @Test
-    void shouldRejectPrescription() {
+    void shouldRefreshExpiredOriginalImageUrlForPrescriptionDetail() {
         JwtClaims claims = claims();
+        FileAsset asset = fileAsset();
         when(professionalIdentityService.getOrCreatePharmacistProfile(claims)).thenReturn(profile());
         when(prescriptionMapper.selectByIdAndTenant(1L, 401L)).thenReturn(prescription());
+        when(prescriptionAttachmentMapper.selectByPrescriptionId(1L, 401L)).thenReturn(List.of(attachment()));
+        when(fileAssetMapper.selectByIdAndTenant(1L, 301L)).thenReturn(asset);
+        when(objectStorage.createPresignedDownloadUrl(asset.getObjectKey())).thenReturn("fresh-signed-url");
+
+        PrescriptionDTO result = adminPrescriptionService.getPrescriptionDetail(claims, 401L);
+
+        assertThat(result.getAttachments()).singleElement().satisfies(file -> {
+            assertThat(file.getObjectKey()).isEqualTo(asset.getObjectKey());
+            assertThat(file.getDownloadUrl()).isEqualTo("fresh-signed-url");
+        });
+    }
+
+    @Test
+    void shouldKeepPrescriptionDetailAvailableAndRetryUnavailableOriginalImageUrl() {
+        JwtClaims claims = claims();
+        FileAsset asset = fileAsset();
+        when(professionalIdentityService.getOrCreatePharmacistProfile(claims)).thenReturn(profile());
+        when(prescriptionMapper.selectByIdAndTenant(1L, 401L)).thenReturn(prescription());
+        when(prescriptionAttachmentMapper.selectByPrescriptionId(1L, 401L)).thenReturn(List.of(attachment()));
+        when(fileAssetMapper.selectByIdAndTenant(1L, 301L)).thenReturn(asset);
+        when(objectStorage.createPresignedDownloadUrl(asset.getObjectKey()))
+                .thenThrow(new IllegalStateException("Storage signing unavailable"))
+                .thenReturn("restored-signed-url");
+
+        PrescriptionDTO unavailable = adminPrescriptionService.getPrescriptionDetail(claims, 401L);
+        PrescriptionDTO retried = adminPrescriptionService.getPrescriptionDetail(claims, 401L);
+
+        assertThat(unavailable.getAttachments()).singleElement().satisfies(file -> {
+            assertThat(file.getOriginalFilename()).isEqualTo(asset.getOriginalFilename());
+            assertThat(file.getDownloadUrl()).isNull();
+        });
+        assertThat(retried.getAttachments()).extracting(PrescriptionDTO.AttachmentDTO::getDownloadUrl)
+                .containsExactly("restored-signed-url");
+    }
+
+    @Test
+    void shouldRejectPrescriptionWhenOriginalImageSigningFails() {
+        JwtClaims claims = claims();
+        FileAsset asset = fileAsset();
+        when(professionalIdentityService.getOrCreatePharmacistProfile(claims)).thenReturn(profile());
+        when(prescriptionMapper.selectByIdAndTenantForReview(1L, 401L)).thenReturn(prescription());
         when(prescriptionOcrRecordMapper.selectLatestByPrescriptionId(1L, 401L)).thenReturn(ocrRecord("LOW_CONFIDENCE"));
-        when(prescriptionAttachmentMapper.selectByPrescriptionId(1L, 401L)).thenReturn(List.of());
+        when(prescriptionAttachmentMapper.selectByPrescriptionId(1L, 401L)).thenReturn(List.of(attachment()));
+        when(fileAssetMapper.selectByIdAndTenant(1L, 301L)).thenReturn(asset);
+        when(objectStorage.createPresignedDownloadUrl(asset.getObjectKey()))
+                .thenThrow(new IllegalStateException("Storage signing unavailable"));
         when(prescriptionItemMapper.selectByPrescriptionId(1L, 401L)).thenReturn(List.of());
         when(ddiScreeningLogMapper.selectByPrescriptionId(1L, 401L)).thenReturn(List.of());
 
@@ -270,6 +358,22 @@ class AdminPrescriptionServiceTest {
 
         assertThat(dto.getStatus()).isEqualTo("REJECTED");
         assertThat(dto.getRejectReason()).isEqualTo("图片不清晰");
+        assertThat(dto.getAttachments()).singleElement().satisfies(file -> assertThat(file.getDownloadUrl()).isNull());
+        verify(prescriptionMapper).updateReviewResult(any(Prescription.class));
+    }
+
+    @Test
+    void shouldNotSignOriginalImageMissingFromPrescriptionTenant() {
+        JwtClaims claims = claims();
+        when(professionalIdentityService.getOrCreatePharmacistProfile(claims)).thenReturn(profile());
+        when(prescriptionMapper.selectByIdAndTenant(1L, 401L)).thenReturn(prescription());
+        when(prescriptionAttachmentMapper.selectByPrescriptionId(1L, 401L)).thenReturn(List.of(attachment()));
+
+        PrescriptionDTO result = adminPrescriptionService.getPrescriptionDetail(claims, 401L);
+
+        verify(fileAssetMapper).selectByIdAndTenant(1L, 301L);
+        verifyNoInteractions(objectStorage);
+        assertThat(result.getAttachments()).singleElement().satisfies(file -> assertThat(file.getDownloadUrl()).isNull());
     }
 
     private JwtClaims claims() {
@@ -318,7 +422,7 @@ class AdminPrescriptionServiceTest {
         asset.setMimeType("image/jpeg");
         asset.setSizeBytes(1024L);
         asset.setObjectKey("prescriptions/mock.jpg");
-        asset.setPublicUrl("download-url");
+        asset.setPublicUrl("expired-signed-url");
         return asset;
     }
 
@@ -357,11 +461,14 @@ class AdminPrescriptionServiceTest {
 
     private PrescriptionConfirmRequest confirmRequest(String drugA, String drugB) {
         PrescriptionConfirmRequest request = new PrescriptionConfirmRequest();
+        request.setOriginalItemCount(2);
         PrescriptionConfirmRequest.ItemInput itemA = new PrescriptionConfirmRequest.ItemInput();
         itemA.setDrugName(drugA);
+        itemA.setReviewed(true);
         itemA.setDurationDays(7);
         PrescriptionConfirmRequest.ItemInput itemB = new PrescriptionConfirmRequest.ItemInput();
         itemB.setDrugName(drugB);
+        itemB.setReviewed(true);
         itemB.setDurationDays(7);
         request.setItems(List.of(itemA, itemB));
         return request;

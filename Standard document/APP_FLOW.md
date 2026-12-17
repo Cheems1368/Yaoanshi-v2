@@ -900,11 +900,15 @@ Success:
 
 - Confirmed medicine items are saved
 - Local RapidOCR drafts prefill only admitted medication fields. Missing dose/route/duration remains empty in both the editor and confirmation request; the form must not add a default 7-day course.
+- For every pending prescription, including historical and manual drafts, load all original images and let the pharmacist enlarge them. Show possible omissions separately from confidence. The pharmacist independently enters the original medicine count (wrapped lines for one entry count once), corrects or adds items and checks each row against the original.
+- Show checked and current row counts. Changing the count clears all checks. Editing an item clears only that check. New rows start unchecked. Reopening or switching prescriptions resets the review. No bulk check or silent omission of nameless rows.
+- Submit only when the count matches, all rows have names and checks, and images are available. Missing optional fields are highlighted and may remain empty. Keep edits through DDI confirmation and resubmit. Completed and rejected prescriptions are read-only.
 - DDI high-risk alert requires pharmacist confirmation before final save
 
 Error:
 
 - OCR fail: fall back to manual template entry
+- If the image is unavailable, retry loading the original from fresh detail or reject with a reason. On a conflicting final review, reload the latest detail and list.
 - Save fail: show retry
 
 #### User Profile Screen

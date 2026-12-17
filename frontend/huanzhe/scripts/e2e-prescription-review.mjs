@@ -28,6 +28,10 @@ const patientContext = await browser.newContext({ viewport: { width: 430, height
 const pharmacistContext = await browser.newContext({ viewport: { width: 1440, height: 960 } })
 const patientPage = await patientContext.newPage()
 const pharmacistPage = await pharmacistContext.newPage()
+const confirmedItems = [
+  { drugName: 'Aspirin', dosage: '100mg', frequency: 'QD', route: 'PO', durationDays: 7, reviewed: true },
+  { drugName: 'Warfarin', dosage: '2.5mg', frequency: 'QD', route: 'PO', durationDays: 7, reviewed: true }
+]
 
 try {
   const patientSession = await createPatientSession(backendBaseUrl, patientIdentity)
@@ -133,10 +137,8 @@ try {
         method: 'POST',
         headers: adminHeaders(pharmacistSession.accessToken),
         body: {
-          items: [
-            { drugName: 'Aspirin', dosage: '100mg', frequency: 'QD', route: 'PO', durationDays: 7 },
-            { drugName: 'Warfarin', dosage: '2.5mg', frequency: 'QD', route: 'PO', durationDays: 7 }
-          ]
+          originalItemCount: 2,
+          items: confirmedItems
         },
         allowFailure: true
       }),
@@ -182,10 +184,8 @@ try {
     method: 'POST',
     headers: adminHeaders(pharmacistActionSession.accessToken),
     body: {
-      items: [
-        { drugName: 'Aspirin', dosage: '100mg', frequency: 'QD', route: 'PO', durationDays: 7 },
-        { drugName: 'Warfarin', dosage: '2.5mg', frequency: 'QD', route: 'PO', durationDays: 7 }
-      ]
+      originalItemCount: 2,
+      items: confirmedItems
     }
   })
 

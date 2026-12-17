@@ -27,7 +27,7 @@ public interface PrescriptionMapper {
     @Options(useGeneratedKeys = true, keyProperty = "id")
     int insert(Prescription prescription);
 
-    @Select("""
+    String PRESCRIPTION_DETAIL_SQL = """
             SELECT pr.id, pr.patient_id, pr.source_type, pr.status, pr.ocr_confidence, pr.uploaded_file_asset_id, pr.submitted_by_type, pr.submitted_by_id,
                    pr.reviewed_by_pharmacist_id, pr.reviewed_at, pr.reject_reason, pr.generated_medication_plan_id,
                    pr.creator, pr.create_time, pr.updater, pr.update_time, pr.deleted, pr.tenant_id,
@@ -36,8 +36,13 @@ public interface PrescriptionMapper {
             INNER JOIN patient p ON p.id = pr.patient_id AND p.deleted = 0
             WHERE pr.tenant_id = #{tenantId} AND pr.id = #{id} AND pr.deleted = 0
             LIMIT 1
-            """)
+            """;
+
+    @Select(PRESCRIPTION_DETAIL_SQL)
     Prescription selectByIdAndTenant(@Param("tenantId") Long tenantId, @Param("id") Long id);
+
+    @Select(PRESCRIPTION_DETAIL_SQL + "FOR UPDATE OF pr")
+    Prescription selectByIdAndTenantForReview(@Param("tenantId") Long tenantId, @Param("id") Long id);
 
     @Select("""
             <script>

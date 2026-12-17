@@ -166,7 +166,7 @@ public class AppPrescriptionService {
                     ? "HIGH_CONFIDENCE" : "LOW_CONFIDENCE");
             ocrRecord.setResponsePayloadJson(ocrResult.getResponseJson());
             ocrRecord.setExtractedText(ocrResult.getExtractedText());
-            ocrRecord.setStructuredItemsJson(writeStructuredItems(ocrResult.getItems()));
+            ocrRecord.setStructuredItemsJson(writeStructuredItems(ocrResult));
             ocrRecord.setManualFallbackUsed(!highConfidence);
             if (!highConfidence) {
                 ocrRecord.setFailureReason("OCR_STRUCTURED_LOW_CONFIDENCE");
@@ -202,6 +202,7 @@ public class AppPrescriptionService {
         prescription.setPatientName(patient.getName());
         prescription.setHospitalPatientId(patient.getHospitalPatientId());
         PrescriptionDTO dto = toSummaryDto(prescription);
+        dto.setOcrReviewWarnings(ocrResult.getReviewWarnings());
         dto.setAttachments(List.of(attachmentDTO));
         dto.setItems(loadItems(prescription.getId()));
         return dto;
@@ -229,8 +230,11 @@ public class AppPrescriptionService {
         }
     }
 
-    private String writeStructuredItems(List<OcrService.OcrItem> items) {
-        return writeJson(items);
+    private String writeStructuredItems(OcrService.OcrResult result) {
+        if (result.getReviewWarnings().isEmpty()) {
+            return writeJson(result.getItems());
+        }
+        return writeJson(Map.of("items", result.getItems(), "reviewWarnings", result.getReviewWarnings()));
     }
 
     private String writeJson(Object value) {
@@ -277,6 +281,8 @@ public class AppPrescriptionService {
                 : ocrRecord.getConfidence().setScale(2, RoundingMode.HALF_UP).toPlainString());
         dto.setOcrRawText(ocrRecord == null ? null : ocrRecord.getExtractedText());
         dto.setOcrFailureReason(ocrRecord == null ? null : ocrRecord.getFailureReason());
+        dto.setOcrReviewWarnings(OcrService.readReviewWarnings(objectMapper,
+                ocrRecord == null ? null : ocrRecord.getStructuredItemsJson()));
         dto.setAttachments(loadAttachments(prescription.getId()));
         dto.setItems(loadItems(prescription.getId()));
         dto.setPendingDdiScreenings(List.of());

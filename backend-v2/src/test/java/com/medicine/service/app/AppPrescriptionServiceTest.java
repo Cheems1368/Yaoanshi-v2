@@ -79,7 +79,7 @@ class AppPrescriptionServiceTest {
 
     @ParameterizedTest
     @ValueSource(booleans = {true, false})
-    void shouldPersistLocalProviderAndSafeMedicationText(boolean prefilled) {
+    void shouldPersistLocalProviderAndSafeMedicationText(boolean prefilled) throws Exception {
         AppAccount account = new AppAccount();
         account.setId(101L);
         Patient patient = new Patient();
@@ -96,7 +96,8 @@ class AppPrescriptionServiceTest {
         item.setDrugSpec("0.5g/片");
         item.setConfidence(new BigDecimal("0.96"));
         when(ocrService.performOcr(any(byte[].class), any())).thenReturn(prefilled
-                ? OcrService.OcrResult.success("二甲双胍片 0.5g/片", List.of(item), new BigDecimal("0.96"), "{}")
+                ? OcrService.OcrResult.success("二甲双胍片 0.5g/片", List.of(item), new BigDecimal("0.96"), "{}",
+                        List.of(OcrService.PARTIAL_RECOGNITION))
                 : OcrService.OcrResult.reviewRequired("二甲双胍片 0.5g/片", "OCR_MEDICATION_LOW_CONFIDENCE"));
         PrescriptionUploadRequest request = new PrescriptionUploadRequest();
         request.setObjectKey("prescriptions/local.png");
@@ -111,15 +112,31 @@ class AppPrescriptionServiceTest {
         assertThat(record.getValue().getManualFallbackUsed()).isEqualTo(!prefilled);
         if (prefilled) {
             assertThat(dto.getStatus()).isEqualTo("OCR_DONE");
+            assertThat(dto.getOcrReviewWarnings()).containsExactly(OcrService.PARTIAL_RECOGNITION);
+            String structuredItems = record.getValue().getStructuredItemsJson();
+            assertThat(objectMapper.readTree(structuredItems).path("items").path(0).path("drugName").asText())
+                    .isEqualTo("二甲双胍片");
+            assertThat(OcrService.readReviewWarnings(objectMapper, structuredItems))
+                    .containsExactly(OcrService.PARTIAL_RECOGNITION);
             ArgumentCaptor<PrescriptionItem> draft = ArgumentCaptor.forClass(PrescriptionItem.class);
             verify(prescriptionItemMapper).insert(draft.capture());
             assertThat(draft.getValue().getDosage()).isNull();
             assertThat(draft.getValue().getSource()).isEqualTo("OCR");
         } else {
             assertThat(dto.getStatus()).isEqualTo("UPLOADED");
+            assertThat(dto.getOcrReviewWarnings()).isEmpty();
             assertThat(record.getValue().getFailureReason()).isEqualTo("OCR_MEDICATION_LOW_CONFIDENCE");
             verify(prescriptionItemMapper, never()).insert(any(PrescriptionItem.class));
         }
+    }
+
+    @Test
+    void shouldOnlyExposeKnownWarningCodesAndHandleLegacyStructuredItems() {
+        assertThat(OcrService.readReviewWarnings(objectMapper, "[{\"drugName\":\"二甲双胍片\"}]")).isEmpty();
+        assertThat(OcrService.readReviewWarnings(objectMapper, "{invalid")).isEmpty();
+        assertThat(OcrService.readReviewWarnings(objectMapper,
+                "{\"reviewWarnings\":[\"PARTIAL_RECOGNITION\",\"unrecognized\",\"PARTIAL_RECOGNITION\"]}"))
+                .containsExactly(OcrService.PARTIAL_RECOGNITION);
     }
 
     @Test

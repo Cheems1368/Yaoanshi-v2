@@ -1,11 +1,36 @@
 package com.medicine.service.ocr;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+
 import java.math.BigDecimal;
 import java.util.List;
 
 public interface OcrService {
 
+    String PARTIAL_RECOGNITION = "PARTIAL_RECOGNITION";
+
     OcrResult performOcr(byte[] imageBytes, String contentType);
+
+    static List<String> readReviewWarnings(ObjectMapper objectMapper, String structuredItemsJson) {
+        if (structuredItemsJson == null || structuredItemsJson.isBlank()) {
+            return List.of();
+        }
+        try {
+            JsonNode warnings = objectMapper.readTree(structuredItemsJson).path("reviewWarnings");
+            if (warnings.isArray()) {
+                for (JsonNode warning : warnings) {
+                    if (PARTIAL_RECOGNITION.equals(warning.textValue())) {
+                        return List.of(PARTIAL_RECOGNITION);
+                    }
+                }
+            }
+        } catch (JsonProcessingException ignored) {
+            return List.of();
+        }
+        return List.of();
+    }
 
     class OcrResult {
         private final boolean success;
@@ -14,34 +39,42 @@ public interface OcrService {
         private final BigDecimal confidence;
         private final String responseJson;
         private final String failureReason;
+        private final List<String> reviewWarnings;
 
-        private OcrResult(boolean success, String extractedText, List<OcrItem> items, BigDecimal confidence, String responseJson, String failureReason) {
+        private OcrResult(boolean success, String extractedText, List<OcrItem> items, BigDecimal confidence, String responseJson,
+                          String failureReason, List<String> reviewWarnings) {
             this.success = success;
             this.extractedText = extractedText;
             this.items = items == null ? List.of() : items;
             this.confidence = confidence;
             this.responseJson = responseJson;
             this.failureReason = failureReason;
+            this.reviewWarnings = reviewWarnings;
         }
 
         public static OcrResult success(String extractedText, BigDecimal confidence, String responseJson) {
-            return new OcrResult(true, extractedText, List.of(), confidence, responseJson, null);
+            return success(extractedText, List.of(), confidence, responseJson);
         }
 
         public static OcrResult success(String extractedText, List<OcrItem> items, BigDecimal confidence, String responseJson) {
-            return new OcrResult(true, extractedText, items, confidence, responseJson, null);
+            return success(extractedText, items, confidence, responseJson, List.of());
+        }
+
+        public static OcrResult success(String extractedText, List<OcrItem> items, BigDecimal confidence,
+                                        String responseJson, List<String> reviewWarnings) {
+            return new OcrResult(true, extractedText, items, confidence, responseJson, null, List.copyOf(reviewWarnings));
         }
 
         public static OcrResult failure(String responseJson) {
-            return new OcrResult(false, null, List.of(), BigDecimal.ZERO, responseJson, responseJson);
+            return failure(responseJson, responseJson);
         }
 
         public static OcrResult failure(String responseJson, String failureReason) {
-            return new OcrResult(false, null, List.of(), BigDecimal.ZERO, responseJson, failureReason);
+            return new OcrResult(false, null, List.of(), BigDecimal.ZERO, responseJson, failureReason, List.of());
         }
 
         public static OcrResult reviewRequired(String medicationText, String failureReason) {
-            return new OcrResult(false, medicationText, List.of(), BigDecimal.ZERO, null, failureReason);
+            return new OcrResult(false, medicationText, List.of(), BigDecimal.ZERO, null, failureReason, List.of());
         }
 
         public boolean isSuccess() {
@@ -66,6 +99,10 @@ public interface OcrService {
 
         public String getFailureReason() {
             return failureReason;
+        }
+
+        public List<String> getReviewWarnings() {
+            return reviewWarnings;
         }
     }
 

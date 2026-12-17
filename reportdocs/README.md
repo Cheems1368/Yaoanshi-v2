@@ -16,6 +16,7 @@
 | 1.6 · E14 | [打卡冲突与离线重放](stage-1.6.md) · 同号重试、家属并发、离线冲突选择及失效拒写通过两轮模拟 | [终态](D:/yaoanshi-workspace/ck15/rows.tsv) |
 | 1.7 · E15 | [工单并发与部分失败](stage-1.7.md) · 两轮各 8 项隔离 MySQL 验证 | [终态](D:/yaoanshi-workspace/wo17/rows.tsv) |
 | 1.8 · E16 | [紧急求助与服务边界](stage-1.8.md) · 紧急留档、工作时段与双岗位首响 | [隔离 A](D:/yaoanshi-workspace/wo18/rows-a.tsv) · [隔离 B](D:/yaoanshi-workspace/wo18/rows-b.tsv) |
+| 1.9 · E17 | [OCR 处方漏行、误填与人工复核](stage-1.9.md) · 部分预填、强制核对、补录筛查和人工降级 | [旧版终态](D:/yaoanshi-workspace/ocr19/before-db.log) · [两轮串联](D:/yaoanshi-workspace/ocr19/chain.log) |
 
 以上结果来自本机模拟，不能用于推断临床效果。阶段报告按当时版本保存，当前进度查 [progress.txt](../progress.txt)。本机数据和脚本依赖 [辅助目录](D:/yaoanshi-workspace/README.md)，仅查看报告无需启动服务。
 

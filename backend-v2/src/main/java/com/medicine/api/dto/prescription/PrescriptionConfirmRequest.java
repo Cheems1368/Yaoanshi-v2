@@ -1,10 +1,27 @@
 package com.medicine.api.dto.prescription;
 
+import com.fasterxml.jackson.annotation.JsonSetter;
+import com.fasterxml.jackson.databind.JsonNode;
+
 import java.util.List;
 
 public class PrescriptionConfirmRequest {
 
+    private Integer originalItemCount;
     private List<ItemInput> items;
+
+    public Integer getOriginalItemCount() {
+        return originalItemCount;
+    }
+
+    public void setOriginalItemCount(Integer originalItemCount) {
+        this.originalItemCount = originalItemCount;
+    }
+
+    @JsonSetter("originalItemCount")
+    private void readOriginalItemCount(JsonNode value) {
+        originalItemCount = value != null && value.isIntegralNumber() && value.canConvertToInt() ? value.intValue() : null;
+    }
 
     public List<ItemInput> getItems() {
         return items;
@@ -16,6 +33,7 @@ public class PrescriptionConfirmRequest {
 
     public static class ItemInput {
         private String drugName;
+        private Boolean reviewed;
         private String drugSpec;
         private String dosage;
         private String frequency;
@@ -28,6 +46,24 @@ public class PrescriptionConfirmRequest {
 
         public void setDrugName(String drugName) {
             this.drugName = drugName;
+        }
+
+        @JsonSetter("drugName")
+        private void readDrugName(JsonNode value) {
+            drugName = value == null ? null : value.textValue();
+        }
+
+        public Boolean getReviewed() {
+            return reviewed;
+        }
+
+        public void setReviewed(Boolean reviewed) {
+            this.reviewed = reviewed;
+        }
+
+        @JsonSetter("reviewed")
+        private void readReviewed(JsonNode value) {
+            reviewed = value != null && value.isBoolean() ? value.booleanValue() : null;
         }
 
         public String getDrugSpec() {

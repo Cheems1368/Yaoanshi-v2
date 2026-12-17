@@ -26,6 +26,7 @@ public class PrescriptionDTO {
     private String ocrConfidence;
     private String ocrRawText;
     private String ocrFailureReason;
+    private List<String> ocrReviewWarnings = List.of();
     private List<AttachmentDTO> attachments;
     private List<ItemDTO> items;
     private List<AdminDdiRiskCardDTO> pendingDdiScreenings;
@@ -156,6 +157,14 @@ public class PrescriptionDTO {
 
     public void setOcrFailureReason(String ocrFailureReason) {
         this.ocrFailureReason = ocrFailureReason;
+    }
+
+    public List<String> getOcrReviewWarnings() {
+        return ocrReviewWarnings;
+    }
+
+    public void setOcrReviewWarnings(List<String> ocrReviewWarnings) {
+        this.ocrReviewWarnings = ocrReviewWarnings;
     }
 
     public List<AttachmentDTO> getAttachments() {
