@@ -42,6 +42,28 @@ public class HelpOrderDTO {
     private String closedAt;
     private String rejectReason;
     private String serviceNotice;
+    private Boolean submittedOutsideServiceHours;
+    private String pharmacistResponseDueAt;
+    private String pharmacistFirstRespondedAt;
+    private String doctorResponseDueAt;
+    private String doctorFirstRespondedAt;
+    private String resolutionNote;
+    private Boolean canArchiveEmergency;
+
+    public Boolean getSubmittedOutsideServiceHours() { return submittedOutsideServiceHours; }
+    public void setSubmittedOutsideServiceHours(Boolean value) { submittedOutsideServiceHours = value; }
+    public String getPharmacistResponseDueAt() { return pharmacistResponseDueAt; }
+    public void setPharmacistResponseDueAt(String value) { pharmacistResponseDueAt = value; }
+    public String getPharmacistFirstRespondedAt() { return pharmacistFirstRespondedAt; }
+    public void setPharmacistFirstRespondedAt(String value) { pharmacistFirstRespondedAt = value; }
+    public String getDoctorResponseDueAt() { return doctorResponseDueAt; }
+    public void setDoctorResponseDueAt(String value) { doctorResponseDueAt = value; }
+    public String getDoctorFirstRespondedAt() { return doctorFirstRespondedAt; }
+    public void setDoctorFirstRespondedAt(String value) { doctorFirstRespondedAt = value; }
+    public String getResolutionNote() { return resolutionNote; }
+    public void setResolutionNote(String value) { resolutionNote = value; }
+    public Boolean getCanArchiveEmergency() { return canArchiveEmergency; }
+    public void setCanArchiveEmergency(Boolean value) { canArchiveEmergency = value; }
     private String createdAt;
     private List<Long> attachmentFileAssetIds;
     private HelpOrderVoiceAttachmentRequest voiceAttachment;

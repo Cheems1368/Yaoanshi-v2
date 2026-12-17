@@ -23,6 +23,7 @@ import com.medicine.repository.identity.AppAccountMapper;
 import com.medicine.repository.identity.DoctorProfileMapper;
 import com.medicine.repository.identity.PharmacistProfileMapper;
 import com.medicine.service.auth.AppPatientService;
+import com.medicine.service.helporder.HelpOrderServicePolicy;
 import com.medicine.service.helporder.HelpOrderVoiceTranscriptionService;
 import com.medicine.service.notification.NotificationDispatchService;
 import com.medicine.service.storage.S3CompatibleObjectStorage;
@@ -93,6 +94,11 @@ public class AppHelpOrderService {
         AppPatientService.AccessContext context = appPatientService.requireAccessContext(subject);
         Patient patient = context.patient();
         LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
+        String category = normalizeCategory(request.getCategory());
+        if ("NEW_MEDICATION_REVIEW".equals(category)) {
+            throw new BusinessException(400, "HELP_ORDER_CATEGORY_RESERVED");
+        }
+        boolean emergency = Boolean.TRUE.equals(request.getRequiresOfflineEmergency());
         List<FileAsset> attachments = validateAttachmentFiles(context, request.getAttachmentFileAssetIds());
         HelpOrderVoiceTranscriptionService.VoiceFiles voiceFiles = voiceTranscriptionService.validateVoiceFiles(context, request.getVoiceAttachment());
 
@@ -101,12 +107,12 @@ public class AppHelpOrderService {
         order.setPatientId(patient.getId());
         order.setSubmittedByType(context.operatorType());
         order.setSubmittedById(context.appAccount().getId());
-        order.setCategory(normalizeCategory(request.getCategory()));
+        order.setCategory(category);
         order.setTitle(requireText(request.getTitle()));
         order.setDescription(request.getDescription() == null ? "" : request.getDescription().trim());
         order.setStatus("SUBMITTED");
-        order.setPriority(normalizePriority(request.getPriority()));
-        order.setRequiresOfflineEmergency(Boolean.TRUE.equals(request.getRequiresOfflineEmergency()));
+        order.setPriority(emergency ? "URGENT" : "NORMAL");
+        order.setRequiresOfflineEmergency(emergency);
         order.setCurrentHandlerType(null);
         order.setCurrentHandlerId(null);
         order.setResponsiblePharmacistId(patient.getBoundByPharmacistId());
@@ -114,7 +120,7 @@ public class AppHelpOrderService {
         order.setFirstRespondedAt(null);
         order.setClosedAt(null);
         order.setRejectReason(null);
-        order.setServiceNotice(blankToNull(request.getServiceNotice()));
+        HelpOrderServicePolicy.startPharmacistWindow(order, now);
         applyAudit(order, "app-help-order", now);
         helpOrderMapper.insert(order);
         careOperations.record(context, "HELP_ORDER", order.getId());
@@ -125,19 +131,23 @@ public class AppHelpOrderService {
                 patient.getBoundByPharmacistId(),
                 "HELP_ORDER_SUBMITTED",
                 order.getId(),
-                Map.of("orderNo", order.getOrderNo(), "patientId", patient.getId(), "category", order.getCategory()),
+                Map.of("orderNo", order.getOrderNo(), "patientId", patient.getId(), "category", order.getCategory(),
+                        "requiresOfflineEmergency", emergency),
                 now
         );
         return getDetail(subject, order.getId());
     }
 
-    @org.springframework.transaction.annotation.Transactional
+    @org.springframework.transaction.annotation.Transactional(
+            isolation = org.springframework.transaction.annotation.Isolation.READ_COMMITTED)
     public HelpOrderDTO reply(String subject, Long id, HelpOrderReplyRequest request) {
+        helpOrderMapper.lockOrder(DEFAULT_TENANT_ID, id);
         AppPatientService.AccessContext context = appPatientService.requireAccessContext(subject);
         HelpOrder order = helpOrderMapper.selectById(DEFAULT_TENANT_ID, id);
         if (order == null || !context.patient().getId().equals(order.getPatientId())) {
             throw new BusinessException(ErrorCode.HELP_ORDER_NOT_FOUND.getCode(), ErrorCode.HELP_ORDER_NOT_FOUND.getMessage());
         }
+        HelpOrderServicePolicy.requireOrdinaryWorkflow(order);
         if ("CLOSED".equals(order.getStatus()) || "REJECTED".equals(order.getStatus())) {
             throw new BusinessException(ErrorCode.HELP_ORDER_STATUS_CONFLICT.getCode(), ErrorCode.HELP_ORDER_STATUS_CONFLICT.getMessage());
         }
@@ -225,10 +235,9 @@ public class AppHelpOrderService {
         dto.setResponsiblePharmacistId(order.getResponsiblePharmacistId());
         dto.setAssignedDoctorId(order.getAssignedDoctorId());
         dto.setAssignedDoctorName(resolveOperatorName("DOCTOR", order.getAssignedDoctorId()));
-        dto.setFirstRespondedAt(formatDateTime(order.getFirstRespondedAt()));
         dto.setClosedAt(formatDateTime(order.getClosedAt()));
         dto.setRejectReason(order.getRejectReason());
-        dto.setServiceNotice(order.getServiceNotice());
+        HelpOrderServicePolicy.applyTiming(dto, order);
         dto.setCreatedAt(formatDateTime(order.getCreateTime()));
         if (includeEvents) {
             dto.setEvents(helpOrderEventMapper.selectByHelpOrderId(DEFAULT_TENANT_ID, order.getId()).stream().map(this::toEventDto).toList());
@@ -450,11 +459,7 @@ public class AppHelpOrderService {
         if (normalized == null) {
             return "OTHER";
         }
-        return normalized.toUpperCase();
-    }
-
-    private String normalizePriority(String value) {
-        return StringUtils.hasText(value) ? value.trim().toUpperCase() : "NORMAL";
+        return normalized.toUpperCase(java.util.Locale.ROOT);
     }
 
     private String requireText(String value) {

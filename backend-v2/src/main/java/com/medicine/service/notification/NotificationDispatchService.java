@@ -3,14 +3,24 @@ package com.medicine.service.notification;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.medicine.domain.notification.NotificationLog;
 import com.medicine.repository.notification.NotificationLogMapper;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.LocalDateTime;
+import java.time.ZoneOffset;
 import java.util.Map;
 import java.util.Set;
 
 @Service
 public class NotificationDispatchService {
+
+    private static final Logger LOGGER = LoggerFactory.getLogger(NotificationDispatchService.class);
 
     private static final Set<String> ADMIN_REALTIME_BUSINESS_TYPES = Set.of(
             "HELP_ORDER_SUBMITTED",
@@ -28,6 +38,7 @@ public class NotificationDispatchService {
             "HELP_ORDER_ESCALATED",
             "HELP_ORDER_REJECTED",
             "HELP_ORDER_CLOSED",
+            "HELP_ORDER_EMERGENCY_ARCHIVED",
             "SELF_MEDICATION_ACKNOWLEDGED",
             "SELF_MEDICATION_REJECTED",
             "MEDICATION_STATE_CHANGED"
@@ -37,17 +48,21 @@ public class NotificationDispatchService {
     private final AdminNotificationRealtimeService adminRealtimeService;
     private final AppNotificationRealtimeService appRealtimeService;
     private final ObjectMapper objectMapper;
+    private final TransactionTemplate deliveryTransaction;
 
     public NotificationDispatchService(
             NotificationLogMapper notificationLogMapper,
             AdminNotificationRealtimeService adminRealtimeService,
             AppNotificationRealtimeService appRealtimeService,
-            ObjectMapper objectMapper
+            ObjectMapper objectMapper,
+            PlatformTransactionManager transactionManager
     ) {
         this.notificationLogMapper = notificationLogMapper;
         this.adminRealtimeService = adminRealtimeService;
         this.appRealtimeService = appRealtimeService;
         this.objectMapper = objectMapper;
+        this.deliveryTransaction = new TransactionTemplate(transactionManager);
+        this.deliveryTransaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
     }
 
     public record NewReview(Long tenantId, Long pharmacistId, Long orderId, String orderNo,
@@ -86,7 +101,23 @@ public class NotificationDispatchService {
         log.setPayloadJson(writeJson(payload));
         applyAudit(log, tenantId, operator, now);
         notificationLogMapper.insert(log);
-        updateDispatchResult(log, now);
+        if ("WEBSOCKET".equals(log.getChannel())
+                && TransactionSynchronizationManager.isActualTransactionActive()
+                && TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    try {
+                        deliveryTransaction.executeWithoutResult(status ->
+                                updateDispatchResult(log, LocalDateTime.now(ZoneOffset.UTC)));
+                    } catch (RuntimeException ex) {
+                        LOGGER.warn("Could not complete notification delivery for log {}", log.getId(), ex);
+                    }
+                }
+            });
+        } else {
+            updateDispatchResult(log, now);
+        }
         return log;
     }
 

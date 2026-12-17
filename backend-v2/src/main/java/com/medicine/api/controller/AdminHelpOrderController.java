@@ -110,6 +110,11 @@ public class AdminHelpOrderController {
         return CommonResult.ok(adminHelpOrderService.doctorDecision((JwtClaims) authentication.getDetails(), id, request));
     }
 
+    @PostMapping("/{id}/emergency-archive")
+    public CommonResult<HelpOrderDTO> archiveEmergency(@PathVariable("id") Long id, Authentication authentication) {
+        return CommonResult.ok(adminHelpOrderService.archiveEmergency((JwtClaims) authentication.getDetails(), id));
+    }
+
     @PostMapping("/{id}/attachments/{attachmentId}/transcribe")
     public CommonResult<HelpOrderVoiceTranscriptDTO> transcribe(
             @PathVariable("id") Long id,

@@ -62,6 +62,14 @@ export function closeWorkOrder(id, data) {
   })
 }
 
+export function archiveEmergencyWorkOrder(id) {
+  return request({
+    baseURL: backendV2BaseUrl,
+    url: `/admin-api/help-orders/${id}/emergency-archive`,
+    method: 'post'
+  })
+}
+
 export function rejectWorkOrder(id, data) {
   return request({
     baseURL: backendV2BaseUrl,

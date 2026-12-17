@@ -110,6 +110,32 @@ class AdminHelpOrderServiceTest {
     }
 
     @Test
+    void shouldNotCountClaimAsFirstResponse() {
+        JwtClaims claims = pharmacistClaims();
+        when(professionalIdentityService.isPharmacist(claims)).thenReturn(true);
+        when(professionalIdentityService.getOrCreatePharmacistProfile(claims)).thenReturn(pharmacist(1L));
+        HelpOrder order = helpOrder("SUBMITTED", null, null, null, null);
+        when(helpOrderMapper.selectById(1L, 801L)).thenReturn(order);
+
+        adminHelpOrderService.claim(claims, 801L);
+
+        assertThat(order.getFirstRespondedAt()).isNull();
+    }
+
+    @Test
+    void shouldRejectClaimForOfflineEmergency() {
+        JwtClaims claims = pharmacistClaims();
+        when(professionalIdentityService.getOrCreatePharmacistProfile(claims)).thenReturn(pharmacist(1L));
+        HelpOrder order = helpOrder("SUBMITTED", null, null, null, null);
+        order.setRequiresOfflineEmergency(true);
+        when(helpOrderMapper.selectById(1L, 801L)).thenReturn(order);
+
+        assertThatThrownBy(() -> adminHelpOrderService.claim(claims, 801L))
+                .isInstanceOf(BusinessException.class)
+                .hasMessage("HELP_ORDER_OFFLINE_EMERGENCY");
+    }
+
+    @Test
     void shouldListDoctorOrdersWithSingleStatusFilter() {
         JwtClaims claims = doctorClaims();
         HelpOrder order = helpOrder("WAITING_DOCTOR", 1L, "DOCTOR", 11L, 11L);
@@ -258,8 +284,12 @@ class AdminHelpOrderServiceTest {
 
         HelpOrderDTO result = adminHelpOrderService.doctorDecision(claims, 802L, request);
 
+        var lockOrder = org.mockito.Mockito.inOrder(helpOrderMapper);
+        lockOrder.verify(helpOrderMapper).lockOrder(1L, 802L);
+        lockOrder.verify(helpOrderMapper, org.mockito.Mockito.calls(1)).selectById(1L, 802L);
         assertThat(result.getStatus()).isEqualTo("CLOSED");
-        assertThat(result.getServiceNotice()).isEqualTo(request.getContent());
+        assertThat(result.getResolutionNote()).isEqualTo(request.getContent());
+        assertThat(result.getServiceNotice()).isNull();
         assertThat(result.getPatientContext().getName()).isEqualTo("Test Patient");
         assertThat(result.getPatientContext().getCurrentMedicationSummary()).isEqualTo("阿司匹林 100mg qd");
 
@@ -270,7 +300,7 @@ class AdminHelpOrderServiceTest {
         assertThat(orderCaptor.getValue().getCurrentHandlerId()).isEqualTo(11L);
         assertThat(orderCaptor.getValue().getAssignedDoctorId()).isEqualTo(11L);
         assertThat(orderCaptor.getValue().getClosedAt()).isNotNull();
-        assertThat(orderCaptor.getValue().getServiceNotice()).isEqualTo(request.getContent());
+        assertThat(orderCaptor.getValue().getResolutionNote()).isEqualTo(request.getContent());
 
         ArgumentCaptor<HelpOrderEvent> eventCaptor = ArgumentCaptor.forClass(HelpOrderEvent.class);
         verify(helpOrderEventMapper).insert(eventCaptor.capture());

@@ -110,7 +110,7 @@ public class AppSelfReportedMedicationService {
         order.setFirstRespondedAt(null);
         order.setClosedAt(null);
         order.setRejectReason(null);
-        order.setServiceNotice(null);
+        com.medicine.service.helporder.HelpOrderServicePolicy.startPharmacistWindow(order, now);
         applyAudit(order, OPERATOR_TAG, now);
         order.setTenantId(tenant);
         helpOrderMapper.insert(order);

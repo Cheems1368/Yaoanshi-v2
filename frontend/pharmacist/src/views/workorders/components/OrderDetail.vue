@@ -18,6 +18,7 @@
       </el-button>
 
       <OrderSummary :detail="detail" :role="role" />
+      <EmergencyArchiveAction v-if="detail.requiresOfflineEmergency" :key="detail.id" :order="detail" @refresh="$emit('refresh', $event)" />
 
       <SelfReportedMedicationsPanel
         v-if="detail.category === 'NEW_MEDICATION_REVIEW'"
@@ -25,18 +26,19 @@
         :patient-id="detail.patientId"
         @pending="pendingRows = $event"
         :detail="detail"
-        :readonly="!['SUBMITTED', 'PHARMACIST_IN_PROGRESS'].includes(detail.status)"
+        :readonly="detail.requiresOfflineEmergency || !['SUBMITTED', 'PHARMACIST_IN_PROGRESS'].includes(detail.status)"
         @refresh="$emit('refresh', detail.id)"
       />
 
       <OrderTimeline
         :order-id="detail.id"
         :events="detail.events || []"
-        :can-trigger-transcribe="role === 'pharmacist'"
+        :can-trigger-transcribe="role === 'pharmacist' && !detail.requiresOfflineEmergency"
         @refresh="$emit('refresh', detail.id)"
       />
 
       <OrderActionBar
+        v-if="!detail.requiresOfflineEmergency"
         :detail="detail"
         :role="role"
         :draft="draft"
@@ -58,6 +60,7 @@ import { Document } from '@element-plus/icons-vue'
 import OrderSummary from './OrderSummary.vue'
 import OrderTimeline from './OrderTimeline.vue'
 import OrderActionBar from './OrderActionBar.vue'
+import EmergencyArchiveAction from './EmergencyArchiveAction.vue'
 import SelfReportedMedicationsPanel from './SelfReportedMedicationsPanel.vue'
 
 const pendingRows = ref(true)

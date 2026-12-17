@@ -49,6 +49,33 @@ public class HelpOrder extends BaseEntity {
     private String rejectReason;
     private String serviceNotice;
     private String patientName;
+    private Boolean submittedOutsideServiceHours;
+    private LocalDateTime pharmacistResponseDueAt;
+    private LocalDateTime pharmacistFirstRespondedAt;
+    private LocalDateTime doctorResponseDueAt;
+    private LocalDateTime doctorFirstRespondedAt;
+    private String resolutionNote;
+
+    public Boolean getSubmittedOutsideServiceHours() { return submittedOutsideServiceHours; }
+    public void setSubmittedOutsideServiceHours(Boolean value) { submittedOutsideServiceHours = value; }
+    public LocalDateTime getPharmacistResponseDueAt() { return pharmacistResponseDueAt; }
+    public void setPharmacistResponseDueAt(LocalDateTime value) { pharmacistResponseDueAt = value; }
+    public LocalDateTime getPharmacistFirstRespondedAt() { return pharmacistFirstRespondedAt; }
+    public void setPharmacistFirstRespondedAt(LocalDateTime value) { pharmacistFirstRespondedAt = value; }
+    public LocalDateTime getDoctorResponseDueAt() { return doctorResponseDueAt; }
+    public void setDoctorResponseDueAt(LocalDateTime value) { doctorResponseDueAt = value; }
+    public LocalDateTime getDoctorFirstRespondedAt() { return doctorFirstRespondedAt; }
+    public void setDoctorFirstRespondedAt(LocalDateTime value) { doctorFirstRespondedAt = value; }
+    public String getResolutionNote() { return resolutionNote; }
+    public void setResolutionNote(String value) { resolutionNote = value; }
+
+    public boolean isOfflineEmergency() {
+        return Boolean.TRUE.equals(requiresOfflineEmergency);
+    }
+
+    public boolean isTerminal() {
+        return "CLOSED".equals(status) || "REJECTED".equals(status);
+    }
 
     public String getOrderNo() {
         return orderNo;

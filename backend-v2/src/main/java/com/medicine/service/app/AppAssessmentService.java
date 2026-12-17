@@ -96,7 +96,7 @@ public class AppAssessmentService {
         if (order == null || !context.patient().getId().equals(order.getPatientId())) {
             throw new BusinessException(ErrorCode.HELP_ORDER_NOT_FOUND.getCode(), ErrorCode.HELP_ORDER_NOT_FOUND.getMessage());
         }
-        if (!"CLOSED".equals(order.getStatus())) {
+        if (!"CLOSED".equals(order.getStatus()) || order.isOfflineEmergency()) {
             throw new BusinessException(ErrorCode.HELP_ORDER_SURVEY_CONFLICT.getCode(), ErrorCode.HELP_ORDER_SURVEY_CONFLICT.getMessage());
         }
         if (satisfactionSurveyMapper.selectByHelpOrderId(DEFAULT_TENANT_ID, order.getId()) != null) {

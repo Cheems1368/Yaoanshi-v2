@@ -161,6 +161,12 @@ export interface HelpOrderDTO {
   assignedDoctorId?: number | null
   assignedDoctorName?: string | null
   firstRespondedAt?: string | null
+  pharmacistResponseDueAt?: string | null
+  pharmacistFirstRespondedAt?: string | null
+  doctorResponseDueAt?: string | null
+  doctorFirstRespondedAt?: string | null
+  submittedOutsideServiceHours?: boolean | null
+  resolutionNote?: string | null
   closedAt?: string | null
   rejectReason?: string | null
   serviceNotice?: string | null
@@ -176,6 +182,13 @@ export interface HelpOrderVoiceTranscriptDTO {
   provider?: string | null
   errorCode?: string | null
   transcribedAt?: string | null
+}
+
+export interface HelpOrderServiceWindow {
+  open: boolean
+  notice: string
+  nextOpensAt?: string | null
+  untilChangeMillis: number
 }
 
 export interface HelpOrderVoiceAttachmentPayload {
@@ -464,6 +477,10 @@ export const helpOrderService = {
 
   getHelpOrderDetail(id: number) {
     return httpService.get<HelpOrderDTO>(`/app-api/help-orders/${id}`)
+  },
+
+  getServiceWindow() {
+    return httpService.get<HelpOrderServiceWindow>('/app-api/help-orders/service-window')
   },
 
   createHelpOrder(payload: Record<string, unknown>) {

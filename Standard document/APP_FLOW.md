@@ -290,8 +290,14 @@ Success:
 - Create the help order
 - After successful submit, enter the help order detail conversation
 - Show that the pharmacist will handle it during service hours if submitted after hours
+- Load the service window from `GET /app-api/help-orders/service-window`. Refresh at the next service boundary or on return to the foreground. After-hours ordinary submissions remain available and display the next opening time.
 - For image help orders, pre-sign, upload, register the file, then submit the order with up to three image file IDs
 - For voice help orders, the user fills title/category first, holds the voice button, releases to send the audio original, and enters the detail conversation
+
+Emergency submission:
+
+- The emergency checkbox immediately displays local instructions to seek emergency care or dial 120 without waiting for online replies. The instruction remains visible during offline use, recording, attachment upload, submission, and failures.
+- The patient or family may submit a record voluntarily. Images and audio are optional. A network failure displays that the result is unconfirmed. A successful submission opens read-only detail with the emergency instruction.
 
 Error:
 
@@ -307,7 +313,7 @@ Route: `/help-order/:id`
 Purpose:
 
 - Show the full help order event stream
-- Let patient or family append follow-up messages in the same order thread
+- Let patient or family append follow-up messages to an ordinary open order. Emergency records provide read-only access to the timeline, attachments, and existing transcripts.
 
 Trigger:
 
@@ -323,6 +329,7 @@ Success:
 - Show voice playback, duration, transcription status, and transcription result under the relevant conversation bubble
 - Allow follow-up messages with text, images, or one voice recording, as long as at least one of them is present
 - Patient/family can tap "transcribe" or "retry transcribe" on an audio message; if speech credentials are missing or provider fails, the original audio remains playable
+- Ordinary orders display service timing and the professional conclusion in separate fields. Emergency records display their own notice and archive event.
 
 Error:
 
@@ -793,7 +800,7 @@ Mobile route: `/mobile/workorders`
 Purpose:
 
 - Show all help orders assigned to the pharmacist
-- On mobile Web, provide the full pharmacist workflow: list pending orders, open detail, view image/voice attachments, claim, reply, trigger voice transcription, escalate to doctor, reject, and close
+- On desktop and mobile Web, display ordinary work order actions and the service window information. Mark offline emergency records separately from high-risk self-reported medication reviews.
 
 Trigger:
 
@@ -821,6 +828,7 @@ Purpose:
 - or escalate to doctor
 - View image attachments on mobile Web without entering the desktop workstation layout
 - Use the same status-based action rules on desktop and mobile Web: `SUBMITTED` allows claim/reply/escalate; `PHARMACIST_IN_PROGRESS` allows reply/escalate/reject/close; `WAITING_DOCTOR`, `CLOSED`, and `REJECTED` are read-only
+- For an offline emergency record, desktop and mobile Web provide read-only detail with archive confirmation for the responsible pharmacist or an authorized pharmacist on an unassigned order. A responsible pharmacist can archive a previously escalated emergency. The doctor sees read-only detail within the existing visibility scope.
 
 Trigger:
 
@@ -836,6 +844,7 @@ Success:
 
 - Status changes to pharmacist processing, completed, rejected, or waiting for doctor
 - Timeline and audit data are updated
+- Emergency archive uses the existing closed status. The timeline records the pharmacist, reminder wording, and time. The patient receives an emergency archive notification without a satisfaction survey.
 - For the first image-help-order phase, pharmacist text reply is visible in the patient conversation detail
 - Pharmacist can play help-order voice messages, view transcription state/result, and trigger transcription or retry
 - Pharmacist mobile Web can claim, reply, transcribe, escalate, reject, and close without switching to the desktop route

@@ -690,8 +690,12 @@ Columns:
 | `rejected_by_type` | `VARCHAR(20)` | Yes |  |  | rejector type |
 | `rejected_by_id` | `BIGINT` | Yes |  |  | rejector id |
 | `reject_reason` | `VARCHAR(255)` | Yes |  |  | mandatory on reject |
-| `first_response_due_at` | `DATETIME` | Yes |  |  | SLA due |
-| `first_response_at` | `DATETIME` | Yes |  |  | first response actual |
+| `submitted_outside_service_hours` | `BIT(1)` | Yes |  |  | ordinary order submission outside service window |
+| `pharmacist_response_due_at` | `DATETIME` | Yes |  |  | UTC due time from ordinary submission |
+| `pharmacist_first_responded_at` | `DATETIME` | Yes |  |  | UTC first qualifying pharmacist action |
+| `doctor_response_due_at` | `DATETIME` | Yes |  |  | UTC due time from escalation |
+| `doctor_first_responded_at` | `DATETIME` | Yes |  |  | UTC first qualifying doctor action |
+| `resolution_note` | `TEXT` | Yes |  |  | independently stored professional conclusion |
 | audit columns | standard |  |  |  |  |
 
 Rules:
@@ -700,6 +704,7 @@ Rules:
 2. Voice playback attachments are linked through `help_order_event_attachment` with `attachment_type = AUDIO`; the hidden recognition source is referenced by `help_order_voice_transcript`.
 3. MVP help-order messages allow at most three images and at most one voice attachment per event.
 4. After-hours submission is allowed and must still create the order.
+5. V18 keeps historical deadlines and submission-window flags nullable. It backfills first responses and conclusions only from qualifying professional events and normalizes the priority of records explicitly marked as offline emergencies. Historical standalone priorities remain available.
 
 #### Table: `help_order_event`
 
@@ -713,7 +718,7 @@ Columns:
 |---|---|---|---|---|---|
 | `id` | `BIGINT` | No |  | PK | event id |
 | `help_order_id` | `BIGINT` | No |  | `IDX_help_order_event_order` | target order |
-| `event_type` | `VARCHAR(32)` | No |  |  | `SUBMITTED`, `PATIENT_REPLY`, `ASSIGNED`, `PHARMACIST_REPLY`, `ESCALATED_TO_DOCTOR`, `DOCTOR_REPLY`, `DOCTOR_DECISION`, `REJECTED`, `CLOSED`, `ATTACHMENT_ADDED`, `SYSTEM_NOTICE` |
+| `event_type` | `VARCHAR(32)` | No |  |  | `SUBMITTED`, `PATIENT_REPLY`, `ASSIGNED`, `PHARMACIST_REPLY`, `ESCALATED_TO_DOCTOR`, `DOCTOR_REPLY`, `DOCTOR_DECISION`, `REJECTED`, `CLOSED`, `EMERGENCY_ARCHIVED`, `ATTACHMENT_ADDED`, `SYSTEM_NOTICE` |
 | `from_status` | `VARCHAR(32)` | Yes |  |  | previous status |
 | `to_status` | `VARCHAR(32)` | Yes |  |  | next status |
 | `operator_type` | `VARCHAR(20)` | No |  |  | `PATIENT`, `FAMILY`, `PHARMACIST`, `DOCTOR`, `SYSTEM` |
@@ -1167,6 +1172,7 @@ Reminder stage rules:
 | `POST` | `/app-api/files/register` | Yes | uploaded file metadata | file asset summary | register a previously uploaded object for an allowed business type |
 | `POST` | `/app-api/help-orders` | Yes | `HelpOrderDTO` create body with optional `attachmentFileAssetIds` and optional `voiceAttachment` | created order | write `help_order`, `help_order_event`, attachment links, optional voice transcript placeholder, notification |
 | `GET` | `/app-api/help-orders` | Yes | status/category query | paged list | none |
+| `GET` | `/app-api/help-orders/service-window` | Yes | none | `open`, `notice`, `nextOpensAt`, `untilChangeMillis` | none |
 | `GET` | `/app-api/help-orders/{id}` | Yes | none | order detail + events | none |
 | `POST` | `/app-api/help-orders/{id}/reply` | Yes | `{ content, attachmentFileAssetIds, voiceAttachment }` | updated order detail | write `help_order_event`, attachment links, optional voice transcript placeholder, notify current handler |
 | `POST` | `/app-api/help-orders/{id}/attachments/{attachmentId}/transcribe` | patient or family participant | none | `HelpOrderVoiceTranscriptDTO` | transcribe one audio attachment if not already successful |
@@ -1355,6 +1361,7 @@ Plan activation screening
 | `POST` | `/admin-api/help-orders/{id}/reject` | pharmacist or doctor | reject DTO | updated order | set rejected |
 | `POST` | `/admin-api/help-orders/{id}/close` | pharmacist or doctor | close DTO | updated order | close order, trigger satisfaction reminder |
 | `POST` | `/admin-api/help-orders/{id}/doctor-decision` | doctor | `{ decisionResult, content }`, where `decisionResult` is `ADOPTED` or `NOT_ADOPTED` | updated order | append `DOCTOR_DECISION`, close order, notify patient and responsible pharmacist |
+| `POST` | `/admin-api/help-orders/{id}/emergency-archive` | authorized pharmacist | none | updated order | set `CLOSED`, append `EMERGENCY_ARCHIVED`, persist dedicated notification |
 | `GET` | `/admin-api/help-orders/{id}/self-reported-medications` | pharmacist | none | batch rows | none |
 | `POST` | `/admin-api/help-orders/{id}/self-reported-medications/rescreen` | pharmacist | none | screening status | refresh snapshot and priority, append DDI_RESCREEN |
 | `POST` | `/admin-api/help-orders/{id}/self-reported-medications/{srmId}/acknowledge` | pharmacist | none | updated row | requires COMPLETED |
@@ -1549,18 +1556,24 @@ AI audit must never include prompt text, response text, request payload, or cont
 - Patient cannot enter medication execution flow.
 - App must show waiting state for pharmacist plan creation.
 
-### 8.4 After-hours work order
+### 8.3.1 工单并发与通知
 
-- Submission is allowed.
-- The system must display service-hours notice.
-- Work order is still created and notified.
-- SLA due time is computed against working hours, not wall clock only.
+- 医生决策和患者端补充回复与专业端工单写操作共用租户内的工单行锁。获得锁后读取当前状态，再校验权限和状态迁移。同一药师重试认领同一仍由其处理的工单时，只返回当前详情。
+- 工单状态、事件、附件关联、必要审计和通知记录一起提交。WebSocket 在业务提交后发送并单独更新投递状态。患者端投递失败时保留站内轮询，专业端记录失败。
+
+### 8.4 Service hours and first response
+
+- Monday through Friday in `Asia/Shanghai`, from 08:30 inclusive to 17:30 exclusive. Ordinary submissions outside the window still create and notify. The current service window and next opening come from the server.
+- The pharmacist deadline adds two working hours to submission, and the doctor deadline adds four working hours to escalation. Both carry across the next weekdays. The database stores UTC and the DTO emits UTC ISO timestamps.
+- The first substantive role action sets its actual response timestamp once under the order lock. A reply, explicit disposition or escalation counts. Claim and any close without a conclusion leave the actual first response empty if none existed. `firstRespondedAt` exposes the earliest actual role response.
+- `HelpOrderDTO` includes `submittedOutsideServiceHours`, `pharmacistResponseDueAt`, `pharmacistFirstRespondedAt`, `doctorResponseDueAt`, and `doctorFirstRespondedAt`. The server owns `serviceNotice`. `resolutionNote` and `rejectReason` describe the professional outcome.
 
 ### 8.5 Urgent condition
 
-- Work order can still be created for traceability.
-- `requires_offline_emergency = 1`
-- Client must display offline emergency guidance and must not imply online resolution.
+- `requiresOfflineEmergency=true` identifies an offline emergency record. The create service derives priority from this flag and ignores client-supplied notices. `NEW_MEDICATION_REVIEW` can only be created by the medication screening entry point, where high risk may independently set priority to `URGENT`.
+- The patient and family may voluntarily submit a record after seeing the emergency instructions. The ordinary write workflow and new transcripts are blocked with business code `40037`. The normal scope applies to reads, with no ordinary SLA or survey.
+- Pharmacist detail exposes `canArchiveEmergency`. The responsible pharmacist can archive even if the historical status indicates a doctor escalation. An unassigned record can be archived by an authorized pharmacist. Under the order lock, repeated archive requests from the successful pharmacist return the same closed record.
+- `EMERGENCY_ARCHIVED` records the actor, time and reminder. `HELP_ORDER_EMERGENCY_ARCHIVED` is committed alongside the event and delivered after commit. It carries no survey trigger.
 
 ### 8.6 OCR low confidence
 

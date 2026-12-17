@@ -51,9 +51,9 @@ service.interceptors.response.use(
     }
 
     if (!response.config?.skipErrorToast) {
-      ElMessage.error(message)
+      ElMessage.error(code === 40011 ? '工单状态已变化，请查看最新状态' : message)
     }
-    return Promise.reject(new Error(message))
+    return Promise.reject(Object.assign(new Error(message), { code }))
   },
   async (error) => {
     const status = error.response?.status

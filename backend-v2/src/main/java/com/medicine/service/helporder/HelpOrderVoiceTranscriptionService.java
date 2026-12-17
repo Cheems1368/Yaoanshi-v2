@@ -107,6 +107,7 @@ public class HelpOrderVoiceTranscriptionService {
         if (!context.patient().getId().equals(order.getPatientId())) {
             throw new BusinessException(ErrorCode.HELP_ORDER_PERMISSION_DENIED.getCode(), ErrorCode.HELP_ORDER_PERMISSION_DENIED.getMessage());
         }
+        HelpOrderServicePolicy.requireOrdinaryWorkflow(order);
         return transcribe(DEFAULT_TENANT_ID, orderId, attachmentId, context.operatorType(), context.appAccount().getId());
     }
 
@@ -119,6 +120,7 @@ public class HelpOrderVoiceTranscriptionService {
         if (!isPharmacistVisible(pharmacistId, order)) {
             throw new BusinessException(ErrorCode.HELP_ORDER_PERMISSION_DENIED.getCode(), ErrorCode.HELP_ORDER_PERMISSION_DENIED.getMessage());
         }
+        HelpOrderServicePolicy.requireOrdinaryWorkflow(order);
         return transcribe(claims.getTenantId(), orderId, attachmentId, "PHARMACIST", pharmacistId);
     }
 

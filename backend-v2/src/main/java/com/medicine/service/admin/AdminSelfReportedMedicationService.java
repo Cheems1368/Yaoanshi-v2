@@ -126,6 +126,7 @@ public class AdminSelfReportedMedicationService {
         srm.setUpdater(claims.getSubject());
         srm.setUpdateTime(now);
         selfReportedMedicationMapper.update(srm);
+        recordPharmacistResponse(access.order(), now);
         addWorkOrderEvent(access.tenantId(), access.order(), "PHARMACIST_REPLY",
                 "PHARMACIST", access.pharmacistId(), "已知晓并确认自报药物：" + srm.getDrugName(), now);
         notificationDispatchService.createAndDispatch(
@@ -150,6 +151,7 @@ public class AdminSelfReportedMedicationService {
         srm.setUpdater(claims.getSubject());
         srm.setUpdateTime(now);
         selfReportedMedicationMapper.update(srm);
+        recordPharmacistResponse(access.order(), now);
         String eventContent = "驳回自报药物：" + srm.getDrugName() +
                 (StringUtils.hasText(reason) ? "，原因：" + reason.trim() : "");
         addWorkOrderEvent(access.tenantId(), access.order(), "PHARMACIST_REPLY",
@@ -264,6 +266,7 @@ public class AdminSelfReportedMedicationService {
         }
         String change = Objects.equals(source.getDosage(), item.getDosage()) ? ""
                 : "，已确认剂量：" + Objects.toString(source.getDosage(), "未填写") + " → " + item.getDosage();
+        recordPharmacistResponse(transfer.order(), now);
         addWorkOrderEvent(resolveTenantId(claims), transfer.order(), "PHARMACIST_REPLY", "PHARMACIST", pharmacistId,
                 "已将自报药物转入正式用药计划：" + source.getDrugName() + "（自报 #" + source.getId()
                         + "，计划项 #" + item.getId() + "）" + change, now);
@@ -289,7 +292,16 @@ public class AdminSelfReportedMedicationService {
             throw new BusinessException(ErrorCode.HELP_ORDER_NOT_FOUND.getCode(), ErrorCode.HELP_ORDER_NOT_FOUND.getMessage());
         }
         ensurePharmacistCanHandle(pharmacist.getId(), order);
+        com.medicine.service.helporder.HelpOrderServicePolicy.requireOrdinaryWorkflow(order);
         return new WorkOrderAccess(tenantId, pharmacist.getId(), order);
+    }
+
+    private void recordPharmacistResponse(HelpOrder order, LocalDateTime now) {
+        if (order.getPharmacistFirstRespondedAt() != null) return;
+        com.medicine.service.helporder.HelpOrderServicePolicy.recordResponse(order, "PHARMACIST", now);
+        order.setUpdater(OPERATOR_TAG);
+        order.setUpdateTime(now);
+        helpOrderMapper.updateState(order);
     }
 
     private void ensureReviewIsOpen(HelpOrder order) {

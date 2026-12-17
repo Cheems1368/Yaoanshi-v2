@@ -19,12 +19,16 @@ public interface HelpOrderMapper {
                 screening_status, screening_risk_level, screening_checked_at, screening_result_json, screening_failure_code, confirmation_hash,
                 requires_offline_emergency, current_handler_type, current_handler_id, responsible_pharmacist_id, assigned_doctor_id,
                 first_responded_at, closed_at, reject_reason, service_notice,
+                submitted_outside_service_hours, pharmacist_response_due_at, pharmacist_first_responded_at,
+                doctor_response_due_at, doctor_first_responded_at, resolution_note,
                 creator, create_time, updater, update_time, deleted, tenant_id
             ) VALUES (
                 #{orderNo}, #{patientId}, #{submittedByType}, #{submittedById}, #{category}, #{title}, #{description}, #{status}, #{priority},
                 #{screeningStatus}, #{screeningRiskLevel}, #{screeningCheckedAt}, #{screeningResultJson}, #{screeningFailureCode}, #{confirmationHash},
                 #{requiresOfflineEmergency}, #{currentHandlerType}, #{currentHandlerId}, #{responsiblePharmacistId}, #{assignedDoctorId},
                 #{firstRespondedAt}, #{closedAt}, #{rejectReason}, #{serviceNotice},
+                #{submittedOutsideServiceHours}, #{pharmacistResponseDueAt}, #{pharmacistFirstRespondedAt},
+                #{doctorResponseDueAt}, #{doctorFirstRespondedAt}, #{resolutionNote},
                 #{creator}, #{createTime}, #{updater}, #{updateTime}, #{deleted}, #{tenantId}
             )
             """)
@@ -36,6 +40,8 @@ public interface HelpOrderMapper {
                    ho.screening_status, ho.screening_risk_level, ho.screening_checked_at, ho.screening_result_json, ho.screening_failure_code,
                    ho.requires_offline_emergency, ho.current_handler_type, ho.current_handler_id, ho.responsible_pharmacist_id, ho.assigned_doctor_id,
                    ho.first_responded_at, ho.closed_at, ho.reject_reason, ho.service_notice,
+                   ho.submitted_outside_service_hours, ho.pharmacist_response_due_at, ho.pharmacist_first_responded_at,
+                   ho.doctor_response_due_at, ho.doctor_first_responded_at, ho.resolution_note,
                    ho.creator, ho.create_time, ho.updater, ho.update_time, ho.deleted, ho.tenant_id,
                    p.name AS patient_name
             FROM help_order ho
@@ -51,6 +57,8 @@ public interface HelpOrderMapper {
                    ho.screening_status, ho.screening_risk_level, ho.screening_checked_at,
                    ho.requires_offline_emergency, ho.current_handler_type, ho.current_handler_id, ho.responsible_pharmacist_id, ho.assigned_doctor_id,
                    ho.first_responded_at, ho.closed_at, ho.reject_reason, ho.service_notice,
+                   ho.submitted_outside_service_hours, ho.pharmacist_response_due_at, ho.pharmacist_first_responded_at,
+                   ho.doctor_response_due_at, ho.doctor_first_responded_at, ho.resolution_note,
                    ho.creator, ho.create_time, ho.updater, ho.update_time, ho.deleted, ho.tenant_id,
                    p.name AS patient_name
             FROM help_order ho
@@ -107,6 +115,8 @@ public interface HelpOrderMapper {
                    ho.screening_status, ho.screening_risk_level, ho.screening_checked_at,
                    ho.requires_offline_emergency, ho.current_handler_type, ho.current_handler_id, ho.responsible_pharmacist_id, ho.assigned_doctor_id,
                    ho.first_responded_at, ho.closed_at, ho.reject_reason, ho.service_notice,
+                   ho.submitted_outside_service_hours, ho.pharmacist_response_due_at, ho.pharmacist_first_responded_at,
+                   ho.doctor_response_due_at, ho.doctor_first_responded_at, ho.resolution_note,
                    ho.creator, ho.create_time, ho.updater, ho.update_time, ho.deleted, ho.tenant_id,
                    p.name AS patient_name
             FROM help_order ho
@@ -135,6 +145,7 @@ public interface HelpOrderMapper {
             ORDER BY
             <if test="scopeType == 'PHARMACIST'">
               CASE
+                WHEN ho.requires_offline_emergency = 1 AND ho.status NOT IN ('CLOSED', 'REJECTED') THEN 0
                 WHEN ho.status NOT IN ('SUBMITTED', 'PHARMACIST_IN_PROGRESS') THEN 4
                 WHEN ho.priority = 'URGENT' THEN 0
                 WHEN ho.screening_status = 'PENDING_RECHECK' THEN 1
@@ -197,9 +208,12 @@ public interface HelpOrderMapper {
                 responsible_pharmacist_id = #{responsiblePharmacistId},
                 assigned_doctor_id = #{assignedDoctorId},
                 first_responded_at = #{firstRespondedAt},
+                pharmacist_first_responded_at = #{pharmacistFirstRespondedAt},
+                doctor_response_due_at = #{doctorResponseDueAt},
+                doctor_first_responded_at = #{doctorFirstRespondedAt},
                 closed_at = #{closedAt},
                 reject_reason = #{rejectReason},
-                service_notice = #{serviceNotice},
+                resolution_note = #{resolutionNote},
                 updater = #{updater},
                 update_time = #{updateTime}
             WHERE tenant_id = #{tenantId} AND id = #{id} AND deleted = 0

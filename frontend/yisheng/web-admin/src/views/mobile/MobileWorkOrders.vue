@@ -23,9 +23,10 @@
       >
         <div class="order-card__top">
           <strong>{{ order.title }}</strong>
-          <el-tag :type="statusTagType(order.status)" size="small">{{ statusText(order.status, 'doctor') }}</el-tag>
+          <el-tag :type="statusTagType(order.status)" size="small">{{ statusText(order.status, 'doctor', order.requiresOfflineEmergency) }}</el-tag>
         </div>
         <p>{{ order.description || order.title }}</p>
+        <OrderServiceInfo :order="order" role="doctor" compact />
         <span>{{ order.patientName }} · {{ categoryText(order.category) }} · {{ formatDate(order.createdAt) }}</span>
       </button>
     </section>
@@ -38,10 +39,11 @@
         <article class="detail-summary">
           <div class="detail-summary__top">
             <h2>{{ detail.title }}</h2>
-            <el-tag :type="statusTagType(detail.status)">{{ statusText(detail.status, 'doctor') }}</el-tag>
+            <el-tag :type="statusTagType(detail.status)">{{ statusText(detail.status, 'doctor', detail.requiresOfflineEmergency) }}</el-tag>
           </div>
           <p class="detail-meta">{{ categoryText(detail.category) }} · {{ formatDate(detail.createdAt) }}</p>
           <p v-if="detail.description" class="detail-description">{{ detail.description }}</p>
+          <OrderServiceInfo :order="detail" role="doctor" />
         </article>
 
         <article v-if="detail.patientContext" class="patient-context">
@@ -129,6 +131,14 @@
         </footer>
         <div v-else class="terminal-note">
           {{ terminalText }}
+          <el-input
+            v-if="decisionContent.trim()"
+            :model-value="decisionContent"
+            aria-label="未提交的医生决策"
+            type="textarea"
+            :rows="3"
+            readonly
+          />
         </div>
       </template>
     </section>
@@ -141,6 +151,7 @@ import { ArrowLeft, Refresh } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import { doctorDecisionWorkOrder, getWorkOrderDetail, getWorkOrders } from '@/api/workorders'
 import { ADMIN_NOTIFICATION_EVENT } from '@/utils/adminNotifications'
+import OrderServiceInfo from '@/views/workorders/components/OrderServiceInfo.vue'
 import {
   categoryText,
   decisionText,
@@ -165,8 +176,9 @@ const decisionOptions = [
   { label: '不采纳建议', value: 'NOT_ADOPTED' }
 ]
 
-const canDecide = computed(() => ['WAITING_DOCTOR', 'DOCTOR_IN_PROGRESS'].includes(detail.value?.status))
+const canDecide = computed(() => !detail.value?.requiresOfflineEmergency && ['WAITING_DOCTOR', 'DOCTOR_IN_PROGRESS'].includes(detail.value?.status))
 const terminalText = computed(() => {
+  if (detail.value?.requiresOfflineEmergency) return '紧急留档仅供查看。'
   if (detail.value?.status === 'CLOSED') return '工单已关闭，当前仅支持查看。'
   if (detail.value?.status === 'REJECTED') return '工单已驳回，当前仅支持查看。'
   return '当前状态不能提交医生决策。'
@@ -194,6 +206,10 @@ async function loadOrders() {
 }
 
 async function selectOrder(id) {
+  if (selectedOrder.value !== id) {
+    decisionContent.value = ''
+    decisionResult.value = 'ADOPTED'
+  }
   selectedOrder.value = id
   await loadDetail(id)
 }
@@ -203,24 +219,29 @@ async function loadDetail(id = selectedOrder.value) {
   detailLoading.value = true
   try {
     const response = await getWorkOrderDetail(id)
-    detail.value = response.data
-    decisionContent.value = ''
-    decisionResult.value = 'ADOPTED'
+    if (selectedOrder.value === id) detail.value = response.data
   } finally {
     detailLoading.value = false
   }
 }
 
 async function submitDecision() {
-  if (!selectedOrder.value || !decisionContent.value.trim()) return
+  if (!selectedOrder.value || !canDecide.value || !decisionContent.value.trim()) return
+  const id = selectedOrder.value
   deciding.value = true
   try {
-    await doctorDecisionWorkOrder(selectedOrder.value, {
+    await doctorDecisionWorkOrder(id, {
       decisionResult: decisionResult.value,
       content: decisionContent.value.trim()
     })
+    if (selectedOrder.value === id) {
+      decisionContent.value = ''
+      decisionResult.value = 'ADOPTED'
+    }
     ElMessage.success('医生决策已提交')
-    await Promise.all([loadOrders(), loadDetail()])
+    await Promise.allSettled([loadOrders(), loadDetail(id)])
+  } catch (error) {
+    if ([40011, 40037].includes(error.code)) await Promise.allSettled([loadOrders(), loadDetail(id)])
   } finally {
     deciding.value = false
   }

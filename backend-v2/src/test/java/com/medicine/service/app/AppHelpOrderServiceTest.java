@@ -107,12 +107,16 @@ class AppHelpOrderServiceTest {
         request.setCategory("medication");
         request.setTitle("Need help");
         request.setPriority("urgent");
+        request.setServiceNotice("Client-provided notice");
 
         HelpOrderDTO result = appHelpOrderService.create("13800138000", request);
 
         assertThat(result.getId()).isEqualTo(900L);
         assertThat(result.getCategory()).isEqualTo("MEDICATION");
-        assertThat(result.getPriority()).isEqualTo("URGENT");
+        org.assertj.core.api.SoftAssertions.assertSoftly(softly -> {
+            softly.assertThat(result.getPriority()).isEqualTo("NORMAL");
+            softly.assertThat(result.getServiceNotice()).isNotEqualTo("Client-provided notice");
+        });
         assertThat(result.getStatus()).isEqualTo("SUBMITTED");
         assertThat(result.getDescription()).isEmpty();
         ArgumentCaptor<HelpOrderEvent> eventCaptor = ArgumentCaptor.forClass(HelpOrderEvent.class);
@@ -128,6 +132,20 @@ class AppHelpOrderServiceTest {
                 anyMap(),
                 any(LocalDateTime.class)
         );
+    }
+
+    @Test
+    void shouldRejectPatientReplyForOfflineEmergency() {
+        HelpOrder order = ownOrder();
+        order.setRequiresOfflineEmergency(true);
+        when(appPatientService.requireAccessContext("13800138000")).thenReturn(accessContext());
+        when(helpOrderMapper.selectById(1L, 902L)).thenReturn(order);
+        HelpOrderReplyRequest request = new HelpOrderReplyRequest();
+        request.setContent("follow-up question");
+
+        assertThat(catchThrowableOfType(
+                () -> appHelpOrderService.reply("13800138000", 902L, request), BusinessException.class))
+                .hasMessage("HELP_ORDER_OFFLINE_EMERGENCY");
     }
 
     @Test
@@ -161,6 +179,9 @@ class AppHelpOrderServiceTest {
 
         HelpOrderDTO result = appHelpOrderService.reply("13800138000", 902L, request);
 
+        var lockOrder = org.mockito.Mockito.inOrder(helpOrderMapper);
+        lockOrder.verify(helpOrderMapper).lockOrder(1L, 902L);
+        lockOrder.verify(helpOrderMapper, org.mockito.Mockito.calls(1)).selectById(1L, 902L);
         assertThat(result.getId()).isEqualTo(902L);
         verify(notificationDispatchService).createAndDispatch(
                 eq(1L),

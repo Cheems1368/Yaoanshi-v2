@@ -37,9 +37,10 @@
       >
         <div class="order-card__top">
           <strong><span v-if="unread.has(order.id)" class="unread-dot"></span>{{ order.title }}</strong>
-          <el-tag :type="statusTagType(order.status)" size="small">{{ statusText(order.status) }}</el-tag>
+          <el-tag :type="statusTagType(order.status)" size="small">{{ statusText(order.status, 'pharmacist', order.requiresOfflineEmergency) }}</el-tag>
         </div>
         <OrderPriority :order="order" />
+        <OrderServiceInfo v-if="!order.requiresOfflineEmergency" :order="order" compact />
         <p>{{ order.description || order.title }}</p>
         <span>{{ order.patientName || '患者' }} · {{ categoryText(order.category) }} · {{ formatDate(order.createdAt) }}</span>
       </button>
@@ -55,11 +56,13 @@
         <article class="detail-summary">
           <div class="detail-summary__top">
             <h2>{{ detail.title }}</h2>
-            <el-tag :type="statusTagType(detail.status)">{{ statusText(detail.status) }}</el-tag>
+            <el-tag :type="statusTagType(detail.status)">{{ statusText(detail.status, 'pharmacist', detail.requiresOfflineEmergency) }}</el-tag>
           </div>
           <p class="detail-meta">{{ categoryText(detail.category) }} · {{ formatDate(detail.createdAt) }}</p>
           <p v-if="detail.description" class="detail-description">{{ detail.description }}</p>
+          <OrderServiceInfo :order="detail" />
         </article>
+        <EmergencyArchiveAction v-if="detail.requiresOfflineEmergency" :key="detail.id" :order="detail" @refresh="refreshAll" />
 
         <details v-if="detail.patientContext" class="patient-context" open>
           <summary>患者资料与当前用药</summary>
@@ -124,7 +127,7 @@
           </div>
         </article>
 
-        <section class="mobile-actions">
+        <section v-if="!detail.requiresOfflineEmergency" class="mobile-actions">
           <p v-if="!canHandle" class="muted">{{ ['WAITING_DOCTOR', 'DOCTOR_IN_PROGRESS'].includes(detail.status) ? '医生处理中，可在这里查看后续结论。' : '工单已结束，当前为只读记录。' }}</p>
           <div class="action-buttons">
             <el-button v-for="action in actions" :key="action.key" :type="action.key === 'reject' ? 'danger' : action.key === 'reply' ? 'primary' : 'default'" :disabled="submitting" @click="chooseAction(action.key)">{{ action.label }}</el-button>
@@ -169,6 +172,8 @@ import { ADMIN_NOTIFICATION_EVENT } from '@/utils/adminNotifications'
 import { categoryText, eventContent, eventText, formatDate, statusTagType, statusText } from '@/views/workorders/composables/useWorkOrders'
 import SelfReportedMedicationsPanel from '@/views/workorders/components/SelfReportedMedicationsPanel.vue'
 import OrderPriority from '@/views/workorders/components/OrderPriority.vue'
+import OrderServiceInfo from '@/views/workorders/components/OrderServiceInfo.vue'
+import EmergencyArchiveAction from '@/views/workorders/components/EmergencyArchiveAction.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -204,7 +209,7 @@ const detailLoading = ref(false)
 const notificationHint = ref('')
 const transcribingId = ref(null)
 
-const canHandle = computed(() => ['SUBMITTED', 'PHARMACIST_IN_PROGRESS'].includes(detail.value?.status))
+const canHandle = computed(() => !detail.value?.requiresOfflineEmergency && ['SUBMITTED', 'PHARMACIST_IN_PROGRESS'].includes(detail.value?.status))
 const actions = computed(() => {
   if (!canHandle.value) return []
   const list = detail.value.status === 'SUBMITTED' ? [{ key: 'claim', label: '认领' }] : []
@@ -316,7 +321,7 @@ function voiceStatusText(status) {
 
 function canTranscribe(attachment) {
   const status = attachment.voiceTranscript?.status
-  return attachment.attachmentType === 'AUDIO' && status !== 'SUCCESS' && status !== 'UNCONFIGURED'
+  return !detail.value?.requiresOfflineEmergency && attachment.attachmentType === 'AUDIO' && status !== 'SUCCESS' && status !== 'UNCONFIGURED'
 }
 
 function transcriptActionText(status) {

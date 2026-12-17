@@ -4,6 +4,7 @@
       <el-tag :type="detail.status === 'CLOSED' ? 'success' : 'danger'" size="large" effect="plain">
         {{ detail.status === 'CLOSED' ? '工单已关闭' : '工单已驳回' }}
       </el-tag>
+      <el-input v-if="draft?.text" :model-value="draft.text" aria-label="未提交的工单草稿" type="textarea" readonly />
     </div>
 
     <template v-else>
@@ -181,6 +182,7 @@ function cancelAction() {
 async function handleSubmit() {
   submitting.value = true
   try {
+    emit('save-draft', { action: activeAction.value, text: inputText.value })
     emit(activeAction.value, inputText.value)
     activeAction.value = null
     inputText.value = ''

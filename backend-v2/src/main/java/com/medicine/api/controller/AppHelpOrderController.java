@@ -6,6 +6,7 @@ import com.medicine.api.dto.helporder.HelpOrderVoiceTranscriptDTO;
 import com.medicine.common.model.CommonResult;
 import com.medicine.common.model.PageResult;
 import com.medicine.service.app.AppHelpOrderService;
+import com.medicine.service.helporder.HelpOrderServicePolicy;
 import com.medicine.service.helporder.HelpOrderVoiceTranscriptionService;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -16,6 +17,8 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.security.Principal;
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
 
 @RestController
 @RequestMapping("/app-api/help-orders")
@@ -43,6 +46,11 @@ public class AppHelpOrderController {
             @RequestParam(value = "pageSize", defaultValue = "10") int pageSize
     ) {
         return CommonResult.ok(appHelpOrderService.list(principal.getName(), status, category, pageNo, pageSize));
+    }
+
+    @GetMapping("/service-window")
+    public CommonResult<HelpOrderServicePolicy.ServiceWindow> serviceWindow() {
+        return CommonResult.ok(HelpOrderServicePolicy.serviceWindow(LocalDateTime.now(ZoneOffset.UTC)));
     }
 
     @GetMapping("/{id}")
