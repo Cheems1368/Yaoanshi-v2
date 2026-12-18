@@ -10,6 +10,8 @@ export interface ReminderWindow {
 }
 
 export interface PendingCheckin {
+  owner?: string
+  careBindingId?: number
   clientRequestId: string
   doseTaskId: number
   expectedLastEffectiveCheckinId: number | null

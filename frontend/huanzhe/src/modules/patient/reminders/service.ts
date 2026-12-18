@@ -5,7 +5,6 @@ import { App } from '@capacitor/app'
 import { Preferences } from '@capacitor/preferences'
 import { LocalNotifications } from '@capacitor/local-notifications'
 import { patientSession } from '@/app/session'
-import { httpService } from '@/shared/http/client'
 import { appAuthService, medicationService, type DoseTaskDTO } from '@/modules/patient/api/mvp'
 import { beijingTime, checkinRequestId, groupReminders, taskKey, type PendingCheckin, type ReminderCache } from './model'
 
@@ -18,6 +17,7 @@ export const reminderState = reactive({
 let scope = ''
 let epoch = 0
 let started = false
+let syncAgain = false
 let audio: AudioContext | null = null
 let lastTick = Date.now()
 let nativeSignature = ''
@@ -35,7 +35,7 @@ async function persist() {
   if (!scope) return
   const key = storageKey()
   const value = JSON.stringify(reminderState.cache)
-  saveChain = saveChain.then(() => Preferences.set({ key, value }))
+  saveChain = saveChain.catch(() => {}).then(() => Preferences.set({ key, value }))
   await saveChain
 }
 
@@ -65,12 +65,16 @@ async function leaveAccount(revoked = false) {
   scope = ''
   reminderState.cache = initial()
   reminderState.active = []
+  reminderState.message = ''
   reminderState.settingsOpen = false
   reminderState.ready = false
   nativeSignature = ''
-  await storeOwner(null)
-  await clearNotifications()
-  if (previousKey && (revoked || wasFamily)) await Preferences.remove({ key: previousKey })
+  const cleanups = [storeOwner(null), clearNotifications()]
+  if (previousKey && (revoked || wasFamily)) {
+    saveChain = saveChain.catch(() => {}).then(() => Preferences.remove({ key: previousKey }))
+    cleanups.push(saveChain)
+  }
+  await Promise.all(cleanups)
   if (usesNativePatientSession()) await patientNative.configure({ enabled: false, sound: true, vibration: true })
 }
 
@@ -168,17 +172,20 @@ export async function closeReminder() {
 }
 
 export async function recordTaken(task: DoseTaskDTO) {
-  if (!scope || reminderState.busy) return
+  if (!scope || reminderState.busy || !reminderState.cache.window?.tasks.some(item =>
+    item.id === task.id && item.patientId === task.patientId && item.planId === task.planId && item.status === 'PENDING'
+  )) return
   const owner = scope
+  const generation = epoch
   reminderState.busy = true
   try {
     if (!reminderState.cache.pending.some(p => p.doseTaskId === task.id)) {
-      reminderState.cache.pending.push({ doseTaskId: task.id, clientRequestId: checkinRequestId(),
+      reminderState.cache.pending.push({ owner, careBindingId: reminderState.cache.bindingId, doseTaskId: task.id, clientRequestId: checkinRequestId(),
         expectedLastEffectiveCheckinId: task.lastEffectiveCheckinId ?? null,
         actualTakenAt: new Date().toISOString(), task: { ...task } })
       await persist()
     }
-    if (scope !== owner) return
+    if (scope !== owner || generation !== epoch) return
     reminderState.active = reminderState.active.filter(t => t.id !== task.id)
     reminderState.message = '已在本机保存服药时间，待联网同步。'
     nativeSignature = ''
@@ -187,23 +194,25 @@ export async function recordTaken(task: DoseTaskDTO) {
   } finally { reminderState.busy = false }
 }
 
-async function sendPending(p: PendingCheckin, owner: string) {
+async function sendPending(p: PendingCheckin, owner: string, isCurrentContext: () => boolean) {
+  const current = () => scope === owner && isCurrentContext()
+  if (!current() || p.owner !== owner || p.careBindingId !== reminderState.cache.bindingId) return
   const payload = { doseTaskId: p.doseTaskId, result: 'TAKEN', actualTakenAt: p.actualTakenAt,
     clientRequestId: p.clientRequestId, expectedLastEffectiveCheckinId: p.expectedLastEffectiveCheckinId,
-    note: '服药提醒打卡' }
+    note: '服药提醒打卡', careBindingId: p.careBindingId }
   try {
     if (p.correcting) await medicationService.correctCheckin(p.correcting, payload)
     else await medicationService.submitCheckin(payload)
-    if (scope !== owner) return
+    if (!current()) return
     reminderState.cache.pending = reminderState.cache.pending.filter(x => x.clientRequestId !== p.clientRequestId)
     reminderState.message = '服药记录已同步。'
     notifyChange()
   } catch (error: unknown) {
-    if (scope !== owner) return
+    if (!current()) return
     const message = error instanceof Error ? error.message : '同步失败'
     if (message === 'CHECKIN_SYNC_CONFLICT') {
       const result = await medicationService.getTodayDoseTasks(p.task.taskDate ?? undefined)
-      if (scope !== owner) return
+      if (!current()) return
       p.conflict = result.data.find(t => t.id === p.doseTaskId)
       p.error = '服务器已有其他打卡记录，请确认是否更正。'
     } else if (message === 'DOSE_TASK_EDIT_WINDOW_EXPIRED') p.error = '已超过24小时更正时限，本地记录保留，未覆盖服务器记录。'
@@ -214,6 +223,7 @@ async function sendPending(p: PendingCheckin, owner: string) {
 }
 
 export async function resolveConflict(p: PendingCheckin, correct: boolean) {
+  if (!scope || p.owner !== scope || !reminderState.cache.pending.includes(p)) return
   if (!correct) {
     p.resolved = true
     p.error = '已选择保留服务器记录，本机服药时间留存。'
@@ -237,57 +247,100 @@ export async function resolveConflict(p: PendingCheckin, correct: boolean) {
 }
 
 export async function syncReminders() {
-  if (reminderState.syncing || patientSession.getAuthStatus() !== 'authenticated' || !navigator.onLine) return
+  if (patientSession.getAuthStatus() !== 'authenticated' || !navigator.onLine) return
+  if (reminderState.syncing) {
+    syncAgain = true
+    return
+  }
   reminderState.syncing = true
-  const generation = epoch
+  let generation = epoch
+  const authGeneration = patientSession.getSessionGeneration()
+  const careGeneration = patientSession.getCareGeneration()
+  const current = () => generation === epoch && authGeneration === patientSession.getSessionGeneration()
+    && careGeneration === patientSession.getCareGeneration()
+    && patientSession.getAuthStatus() === 'authenticated'
   try {
-    const account = (await appAuthService.getCurrentAccount()).data as { mobile: string; accountType: string; bound: boolean; careBindingId?: number }
-    if (generation !== epoch) return
-    if (!account.bound) { await leaveAccount(true); return }
-    if (account.accountType !== 'PATIENT' && account.accountType !== 'FAMILY') return
+    const account = (await appAuthService.getCurrentAccount()).data
+    if (!current()) return
+    const patientId = account.patient?.id
+    const bindingId = account.accountType === 'FAMILY' ? account.careBindingId ?? undefined : undefined
+    if (!account.bound || !account.accountId || !patientId || (account.accountType === 'FAMILY' && !bindingId)) {
+      await leaveAccount(true)
+      return
+    }
+    const owner = `${account.accountId}:${patientId}${bindingId ? `:family:${bindingId}` : ''}`
+    if (scope && scope !== owner) {
+      const cleanup = leaveAccount(reminderState.cache.accountType === 'FAMILY')
+      generation = epoch
+      await cleanup
+      if (!current()) return
+    }
     const windowData = (await medicationService.getReminderWindow()).data
-    if (generation !== epoch || patientSession.getAuthStatus() !== 'authenticated') return
-    const owner = `${account.mobile}:${windowData.patientId}${account.accountType === 'FAMILY' ? `:family:${account.careBindingId}` : ''}`
+    if (!current() || windowData.patientId !== patientId) return
     if (owner !== scope) {
       await clearNotifications()
-      if (generation !== epoch || patientSession.getAuthStatus() !== 'authenticated') return
+      if (!current()) return
+      const saved = (await Preferences.get({ key: `medication-reminders:${owner}` })).value
+      const legacyKey = `medication-reminders:${account.mobile}:${patientId}${bindingId ? `:family:${bindingId}` : ''}`
+      const legacy = saved ? null : (await Preferences.get({ key: legacyKey })).value
+      if (!current()) return
       scope = owner
       reminderState.cache = initial()
       reminderState.active = []
-      reminderState.ready = false
-      const saved = await Preferences.get({ key: storageKey() })
-      if (generation !== epoch) return
-      try { reminderState.cache = saved.value ? { ...initial(), ...JSON.parse(saved.value) } : initial() }
-      catch { reminderState.cache = initial() }
+      try {
+        const data = saved || legacy
+        if (data) {
+          const cache = { ...initial(), ...JSON.parse(data) } as ReminderCache
+          if (cache.window?.patientId === patientId && cache.bindingId === bindingId) {
+            if (legacy) for (const item of cache.pending) { item.owner = owner; item.careBindingId = bindingId }
+            reminderState.cache = cache
+          }
+        }
+      } catch { /* Invalid local data cannot grant access. */ }
       lastTick = Date.now()
+      if (legacy) {
+        await persist()
+        if (!current()) return
+        await Preferences.remove({ key: legacyKey })
+      }
     }
+    if (!current()) return
     reminderState.cache.accountType = account.accountType
-    reminderState.cache.bindingId = account.careBindingId
+    reminderState.cache.bindingId = bindingId
     reminderState.cache.window = windowData
     reminderState.ready = true
     await storeOwner(owner)
-    if (scope !== owner || generation !== epoch) return
+    if (scope !== owner || !current()) return
     for (const p of [...reminderState.cache.pending]) {
-      if (!p.error) await sendPending(p, owner)
-      if (scope !== owner || generation !== epoch) return
+      if (!p.error) await sendPending(p, owner, current)
+      if (scope !== owner || !current()) return
     }
-    // Refresh statuses after replay so completed tasks cannot be scheduled again.
     if (windowData.tasks.some(t => t.status === 'PENDING') && reminderState.message === '服药记录已同步。') {
-      reminderState.cache.window = (await medicationService.getReminderWindow()).data
+      const updated = (await medicationService.getReminderWindow()).data
+      if (!current() || scope !== owner || updated.patientId !== patientId) return
+      reminderState.cache.window = updated
     }
-    if (scope !== owner || generation !== epoch) return
     await persist()
+    if (!current()) return
     await refreshCapability()
+    if (!current()) return
     await scheduleNative()
+    if (!current()) return
     if (account.accountType === 'FAMILY') {
-      const due = windowData.tasks.filter(t => t.status === 'PENDING' && t.familyReminderDue
-        && !reminderState.cache.dismissed.includes(taskKey(t)) && !reminderState.cache.pending.some(p => p.doseTaskId === t.id))
+      const due = reminderState.cache.window?.tasks.filter(t => t.status === 'PENDING' && t.familyReminderDue
+        && !reminderState.cache.dismissed.includes(taskKey(t)) && !reminderState.cache.pending.some(p => p.doseTaskId === t.id)) ?? []
       if (due.length) openTasks(due.map(t => t.id))
     }
     if (usesNativePatientSession()) await patientNative.configure({ enabled: account.accountType === 'FAMILY', sound: reminderState.cache.sound, vibration: reminderState.cache.vibration })
   } catch {
-    reminderState.message = scope ? '暂时无法同步，继续使用已缓存的提醒；离线打卡会保留。' : '提醒尚未加载成功，请联网后重试。'
-  } finally { reminderState.syncing = false }
+    if (current()) reminderState.message = scope ? '暂时无法同步，继续使用已缓存的提醒；离线打卡会保留。' : '提醒尚未加载成功，请联网后重试。'
+  } finally {
+    reminderState.syncing = false
+    if (syncAgain) {
+      syncAgain = false
+      void syncReminders()
+    }
+  }
 }
 
 function tick() {
@@ -316,38 +369,22 @@ function tick() {
 export function startReminders() {
   if (started) return
   started = true
-  const restore = (async () => {
-    const generation = epoch
-    const owner = (await Preferences.get({ key: 'medication-reminders-owner' })).value
-    if (!owner || scope || patientSession.getAuthStatus() === 'authenticated') return
-    const saved = (await Preferences.get({ key: `medication-reminders:${owner}` })).value
-    if (!saved || scope || generation !== epoch) return
-    try {
-      const restored = { ...initial(), ...JSON.parse(saved) } as ReminderCache
-      if (restored.accountType === 'FAMILY') return
-      reminderState.cache = restored
-      scope = owner
-      reminderState.ready = true
-      reminderState.message = '已恢复本机缓存，联网验证会话后同步记录。'
-    } catch { /* An invalid cache cannot grant access to backend data. */ }
-  })()
   window.addEventListener('patient-session-changed', () => {
-    if (patientSession.getAuthStatus() === 'anonymous') void leaveAccount()
+    if (patientSession.getAuthStatus() === 'anonymous') void leaveAccount().catch(() => {})
     else void syncReminders()
   })
-  window.addEventListener('online', async () => {
-    if (scope && patientSession.getAuthStatus() === 'anonymous') {
-      patientSession.resetAuthStatus()
-      if (!await httpService.restoreSession()) { await leaveAccount(); return }
-    }
-    await syncReminders()
-  })
+  window.addEventListener('online', () => { void syncReminders() })
   document.addEventListener('visibilitychange', () => {
     lastTick = Date.now()
     if (document.visibilityState === 'visible') void syncReminders()
   })
   window.addEventListener('medication-checkin-updated', () => { void syncReminders() })
-  window.addEventListener('care-context-changed', () => { void leaveAccount(true).then(() => { setTimeout(() => { void syncReminders() }, 0) }) })
+  window.addEventListener('care-context-changed', () => {
+    if (!scope) { void syncReminders(); return }
+    void leaveAccount(reminderState.cache.accountType === 'FAMILY')
+      .finally(() => { setTimeout(() => { void syncReminders() }, 0) })
+      .catch(() => {})
+  })
   setInterval(tick, 1000)
   setInterval(() => { if (document.visibilityState === 'visible') void syncReminders() }, 60000)
   if (native) {
@@ -359,11 +396,11 @@ export function startReminders() {
       if (ids.length) openTasks([...new Set([...reminderState.active.map(t => t.id), ...ids])])
     }
     void LocalNotifications.addListener('localNotificationReceived', async notification => {
-      await restore; receive(notification)
+      receive(notification)
     })
     void LocalNotifications.addListener('localNotificationActionPerformed', async event => {
-      await restore; await syncReminders(); receive(event.notification, true)
+      await syncReminders(); receive(event.notification, true)
     })
   }
-  void restore.then(syncReminders)
+  void syncReminders()
 }

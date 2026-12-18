@@ -18,6 +18,7 @@ import com.medicine.service.auth.JwtClaims;
 import com.medicine.service.auth.ProfessionalIdentityService;
 import com.medicine.service.ocr.OcrService;
 import com.medicine.service.ocr.PrescriptionOcrParser;
+import com.medicine.service.storage.AttachmentUploadKey;
 import com.medicine.service.storage.S3CompatibleObjectStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -46,6 +47,7 @@ import java.util.concurrent.TimeUnit;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.when;
@@ -82,6 +84,7 @@ class PrescriptionReviewMySqlTest {
 
     private MockMvc mvc;
     private TestingAuthenticationToken authentication;
+    private AppPatientService.AccessContext patientContext;
 
     @BeforeEach
     void setUp() {
@@ -92,12 +95,13 @@ class PrescriptionReviewMySqlTest {
                 """, patientKey);
         Patient patient = new Patient();
         patient.setId(jdbc.queryForObject("SELECT id FROM patient WHERE hospital_patient_id = ?", Long.class, patientKey));
+        patient.setTenantId(1L);
         patient.setName("Synthetic patient");
         AppAccount account = new AppAccount();
         account.setId(patient.getId());
-        when(appPatient.requireAccessContext("test-patient")).thenReturn(new AppPatientService.AccessContext(account, patient, "PATIENT", null));
-        when(storage.readObjectBytes(anyString())).thenReturn(new byte[]{1});
-        when(storage.createPresignedDownloadUrl(anyString())).thenReturn("https://storage.invalid/synthetic-prescription");
+        patientContext = new AppPatientService.AccessContext(account, patient, "PATIENT", null);
+        when(appPatient.requireAccessContext("test-patient")).thenReturn(patientContext);
+        when(storage.readAttachmentBytes(anyString(), anyInt())).thenReturn(new byte[]{1});
 
         JwtClaims claims = new JwtClaims();
         claims.setTenantId(1L);
@@ -258,7 +262,7 @@ class PrescriptionReviewMySqlTest {
 
     private PrescriptionDTO upload() {
         PrescriptionUploadRequest request = new PrescriptionUploadRequest();
-        request.setObjectKey("prescriptions/" + UUID.randomUUID() + ".png");
+        request.setObjectKey(AttachmentUploadKey.create(patientContext, "PRESCRIPTION", ".png"));
         request.setOriginalFilename("synthetic.png");
         request.setContentType("image/png");
         request.setSizeBytes(1L);

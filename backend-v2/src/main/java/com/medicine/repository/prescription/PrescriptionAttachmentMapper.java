@@ -32,4 +32,13 @@ public interface PrescriptionAttachmentMapper {
             ORDER BY id ASC
             """)
     List<PrescriptionAttachment> selectByPrescriptionId(@Param("tenantId") Long tenantId, @Param("prescriptionId") Long prescriptionId);
+
+    @Select("""
+            SELECT id, prescription_id, file_asset_id, attachment_type
+            FROM prescription_attachment
+            WHERE tenant_id = #{tenantId} AND prescription_id = #{prescriptionId} AND id = #{attachmentId} AND deleted = 0
+            """)
+    PrescriptionAttachment selectForDownload(@Param("tenantId") Long tenantId,
+                                              @Param("prescriptionId") Long prescriptionId,
+                                              @Param("attachmentId") Long attachmentId);
 }

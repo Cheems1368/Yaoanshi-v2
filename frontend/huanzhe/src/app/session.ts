@@ -5,6 +5,8 @@ const ACTIVE_PLAN_KEY = 'patient_has_active_plan'
 let accessTokenMemory = ''
 let authStatus: 'unknown' | 'authenticated' | 'anonymous' = 'unknown'
 let sessionGeneration = 0
+let careGeneration = 0
+let careBindingId: number | null = null
 
 const getSessionStorage = () => (typeof window !== 'undefined' ? window.sessionStorage : null)
 
@@ -24,6 +26,12 @@ export interface PatientGateState {
 
 export const patientSession = {
   getSessionGeneration() { return sessionGeneration },
+  getCareGeneration() { return careGeneration },
+  getCareBindingId() { return careBindingId },
+  setCareContext(bindingId: number | null) {
+    careGeneration++
+    careBindingId = bindingId
+  },
   getAccessToken(): string | null {
     return accessTokenMemory || null
   },
@@ -43,8 +51,11 @@ export const patientSession = {
   },
 
   markAnonymous() {
+    sessionGeneration++
     authStatus = 'anonymous'
     accessTokenMemory = ''
+    this.clearGateState()
+    window.dispatchEvent(new Event('patient-session-changed'))
   },
 
   resetAuthStatus() {
@@ -80,7 +91,6 @@ export const patientSession = {
     if (!storage) {
       return
     }
-    if (storage.getItem(MOBILE_KEY) !== mobile) sessionGeneration++
     if (!mobile) {
       storage.removeItem(MOBILE_KEY)
       return
@@ -93,9 +103,15 @@ export const patientSession = {
   },
 
   clearAuthState() {
-    sessionGeneration++
-    this.markAnonymous()
     this.clearMobile()
+    this.markAnonymous()
+  },
+
+  startLogin() {
+    sessionGeneration++
+    accessTokenMemory = ''
+    authStatus = 'anonymous'
+    this.clearGateState()
     window.dispatchEvent(new Event('patient-session-changed'))
   },
 

@@ -352,7 +352,7 @@ Columns:
 | `sha256` | `CHAR(64)` | Yes |  | `IDX_file_sha256` | dedupe / verification |
 | `storage_provider` | `VARCHAR(32)` | No |  |  | `S3_COMPATIBLE` |
 | `storage_region` | `VARCHAR(64)` | Yes |  |  | optional |
-| `public_url` | `VARCHAR(512)` | Yes |  |  | signed/public URL cache |
+| `public_url` | `VARCHAR(512)` | Yes |  |  | legacy only, ignored for reads and left null on new uploads |
 | `uploaded_by_type` | `VARCHAR(20)` | No |  |  | `PATIENT`, `FAMILY`, `PHARMACIST`, `DOCTOR`, `SYSTEM` |
 | `uploaded_by_id` | `BIGINT` | No |  | `IDX_file_uploader` | logical uploader id |
 | `business_type` | `VARCHAR(64)` | No |  | `IDX_file_business_type` | `PRESCRIPTION`, `HELP_ORDER_IMAGE`, `HELP_ORDER_AUDIO`, `HELP_ORDER_AUDIO_TRANSCRIPT_SOURCE`, `AVATAR`, `OTHER` |
@@ -755,7 +755,7 @@ Rules:
 
 1. A single help-order event may have at most three image attachments and at most one audio attachment.
 2. The attached file must belong to the current app operator when the patient or family creates/replies to an order.
-3. Detail DTOs return `attachments: HelpOrderAttachmentDTO[]` on each event. Each attachment includes `id`, `fileAssetId`, `attachmentType`, `originalFilename`, `mimeType`, `sizeBytes`, and a short-lived `downloadUrl`.
+3. Detail DTOs return `attachments: HelpOrderAttachmentDTO[]` on each event. Each attachment includes `id`, `fileAssetId`, `attachmentType`, `originalFilename`, `mimeType`, `sizeBytes`, and an authenticated relative `downloadUrl`.
 4. Audio attachment DTOs additionally include `durationSeconds` and `voiceTranscript` with `status`, `text`, `provider`, and `errorCode`.
 5. Doctor structured decisions are stored as `event_type = DOCTOR_DECISION` with `metadata_json.decisionResult` equal to `ADOPTED` or `NOT_ADOPTED`.
 6. Professional help-order detail may include additive `patientContext` with only minimum non-sensitive context: name, gender, age, primary diagnosis, drug allergy, food allergy, medical-history summary, and current-medication summary.
@@ -1333,7 +1333,7 @@ Existing `/admin-api/system/auth/login`, `/refresh-token`, and `/logout` contrac
 
 Review contract (1.9)
 
-- Pharmacist detail resolves attachments through the tenant-scoped file lookup and signs a fresh download URL for each available object. Missing files or signing failures leave no usable link. Retry by fetching detail again. Do not reuse a stored expired signature.
+- Pharmacist detail resolves attachments through the tenant-scoped file lookup and returns a controlled download path. The server checks current patient scope again at download time. Missing or unavailable objects cannot be previewed.
 - All pending prescriptions require a positive JSON integer `originalItemCount` equal to the submitted array length. Each entry must have a nonblank string `drugName` and JSON boolean `reviewed: true`. Legacy requests without these declarations fail. Release callers and server together. These are request-level attestations, not independently measured image counts or stored audit fields.
 - Before changing items or screenings, return business code 400 for `PRESCRIPTION_REVIEW_COUNT_REQUIRED`, `PRESCRIPTION_REVIEW_COUNT_MISMATCH`, `PRESCRIPTION_REVIEW_DRUG_NAME_REQUIRED` or `PRESCRIPTION_REVIEW_ITEM_UNREVIEWED`. Malformed request bodies return `BAD_REQUEST`.
 - Confirm and reject lock the tenant prescription row and accept only `UPLOADED` or `OCR_DONE`. A completed review returns business code 409, `PRESCRIPTION_REVIEW_STATE_CONFLICT`. `DDI_CONFIRM_REQUIRED` commits the corrected draft and pending screenings together while keeping the prescription pending. Other failures roll back. Confirm risks and resubmit the reviewed items to finalize.
@@ -1512,7 +1512,14 @@ Redis is not the source of truth for:
 - Storage type: S3-compatible object storage
 - Binary storage unit: bucket + object key
 - DB persists file metadata in `file_asset`
-- File access from Web/App should use signed URL or controlled proxy
+- Prescription and help-order downloads use the authenticated routes below. Only uploads use presigned URLs.
+
+#### 1.11 Access and file boundaries
+
+- HTTP and WebSocket access JWTs require `purpose=access` and the matching APP or professional domain. Refresh JWTs and older JWTs without a purpose cannot be used as bearer credentials. Existing valid refresh sessions can rotate through their normal refresh flow. The professional opaque-token bridge still checks its active access record.
+- A pharmacist can access unassigned patients or their own patients within the tenant. Apply that scope to patient search, counts, detail, medication plans, reports and prescriptions. Order responsibility survives escalation. An assigned doctor sees their own escalations, and the unassigned doctor queue remains limited to the tenant. Professional notifications use the recipient's tenant and applicable order permissions.
+- For both `/app-api` and `/admin-api`, authenticated GET supports `/prescriptions/{id}/attachments/{attachmentId}/download`, `/help-orders/{id}/events/{eventId}/attachments/{attachmentId}/download` and `/help-orders/{id}/events/{eventId}/legacy-attachment/download`. The last route serves only a legacy single attachment. Family URLs carry `?bindingId=<current binding>`. Each read checks the caller, parent and attachment together. The response is binary with `Cache-Control: no-store`, 200 for a full read, 206 for one valid range and 416 for an invalid range. Business failures use the standard error envelope. Never redirect the client to storage.
+- Upload registration checks the server-issued key namespace against the caller, patient, binding and purpose, and checks object length. Retry previously unregistered legacy uploads from presign. At cutover keep the bucket private and retire old GET signing credentials or equivalent storage permissions before claiming immediate revocation. Existing downloaded copies cannot be withdrawn.
 
 ### 7.3 Data retention
 
@@ -1658,7 +1665,7 @@ GET /app-api/dose-tasks/reminder-window returns CommonResult<MedicationReminderW
 
 Plan HH:mm values are Asia/Shanghai wall times; scheduled_at and locked_after store UTC, while task_date is the Beijing calendar date. V14 snapshots unhandled legacy task times in medication_task_time_v14_backup before correcting them once; historical handled tasks/checkins stay unchanged.
 
-POST /app-api/checkins and PUT /app-api/checkins/{id}/correct add optional clientRequestId (UUID) and expectedLastEffectiveCheckinId. With a request ID, null expected ID means no effective record. A task lock and transaction enforce conflict detection before writing. Retries return the original record; mismatched reuse is CHECKIN_REQUEST_ID_REUSED, concurrent changes are CHECKIN_SYNC_CONFLICT. The nullable column client_request_id is unique by tenant_id/operator_id/request ID. Legacy requests remain compatible; correction keeps its 24-hour limit. New migrations start at V15.
+POST /app-api/checkins and PUT /app-api/checkins/{id}/correct add optional clientRequestId (UUID) and expectedLastEffectiveCheckinId. With a request ID, null expected ID means no effective record. A task lock and transaction enforce conflict detection before writing. Retries return the original record; mismatched reuse is CHECKIN_REQUEST_ID_REUSED, concurrent changes are CHECKIN_SYNC_CONFLICT. The nullable column client_request_id is unique by tenant_id/operator_id/request ID. Correction keeps its 24-hour limit. From 1.11, family submissions and corrections must send the original careBindingId from /app-api/auth/me. Check the live binding before idempotent lookup. A missing or stale family binding fails with PATIENT_ACCESS_REVOKED. Patient self-service omits this field. New migrations start at V15.
 
 Profile and questionnaire saves are transactional; new profiles default real_name_verified to false, while omitted verification fields retain existing state.
 

@@ -133,6 +133,11 @@ class HelpOrderBoundaryMySqlTest {
 
     @BeforeEach
     void setup() {
+        jdbc.update("""
+                INSERT INTO doctor_profile (id, system_user_id, real_name, tenant_id, create_time, update_time)
+                VALUES (11, 11, 'Simulated doctor', 1, UTC_TIMESTAMP(), UTC_TIMESTAMP())
+                ON DUPLICATE KEY UPDATE id = id
+                """);
         String key = UUID.randomUUID().toString();
         jdbc.update("""
                 INSERT INTO patient (hospital_patient_id,mobile,name,tenant_id,create_time,update_time)
@@ -141,6 +146,7 @@ class HelpOrderBoundaryMySqlTest {
         patientId = jdbc.queryForObject("SELECT id FROM patient WHERE hospital_patient_id=?", Long.class, key);
         Patient patient = new Patient();
         patient.setId(patientId);
+        patient.setTenantId(1L);
         patient.setBoundByPharmacistId(21L);
         mockAccess("patient", 501L, patient, "PATIENT");
         mockAccess("family", 502L, patient, "FAMILY");
@@ -177,7 +183,7 @@ class HelpOrderBoundaryMySqlTest {
         assertThat(detail.getServiceNotice()).contains("120");
         assertThat(detail.getPharmacistResponseDueAt()).isNull();
         assertThat(admin.getDetail(pharmacist, id).getCanArchiveEmergency()).isTrue();
-        assertThat(admin.getDetail(otherPharmacist, id).getCanArchiveEmergency()).isFalse();
+        expectCode(() -> admin.getDetail(otherPharmacist, id), 40010);
         var reply = new HelpOrderReplyRequest();
         reply.setContent("synthetic reply");
         for (Runnable write : List.<Runnable>of(
@@ -349,6 +355,7 @@ class HelpOrderBoundaryMySqlTest {
     private void mockAccess(String subject, long id, Patient patient, String role) {
         AppAccount account = new AppAccount();
         account.setId(id);
+        account.setTenantId(1L);
         when(appPatient.requireAccessContext(subject))
                 .thenReturn(new AppPatientService.AccessContext(account, patient, role, null));
     }

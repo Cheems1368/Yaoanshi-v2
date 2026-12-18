@@ -36,10 +36,10 @@ class AdminNotificationServiceTest {
     void shouldNormalizeFiltersAndMapNotificationLogPage() {
         JwtClaims claims = pharmacistClaims();
         when(professionalIdentityService.getOrCreatePharmacistProfile(claims)).thenReturn(pharmacistProfile());
-        when(notificationLogMapper.count(1L, "HELP_ORDER", "FAILED")).thenReturn(1L);
-        when(notificationLogMapper.search(1L, "HELP_ORDER", "FAILED", 0, 1)).thenReturn(List.of(notificationLog()));
+        when(notificationLogMapper.count(1L, 101L, "HELP_ORDER_SUBMITTED", "FAILED")).thenReturn(1L);
+        when(notificationLogMapper.search(1L, 101L, "HELP_ORDER_SUBMITTED", "FAILED", 0, 1)).thenReturn(List.of(notificationLog()));
 
-        PageResult<NotificationLogDTO> result = adminNotificationService.list(claims, "  HELP_ORDER  ", " FAILED ", 0, 0);
+        PageResult<NotificationLogDTO> result = adminNotificationService.list(claims, "  HELP_ORDER_SUBMITTED  ", " FAILED ", 0, 0);
 
         assertThat(result.getPageNo()).isEqualTo(1);
         assertThat(result.getPageSize()).isEqualTo(1);
@@ -47,8 +47,8 @@ class AdminNotificationServiceTest {
         assertThat(result.getList()).hasSize(1);
         assertThat(result.getList().get(0).getScheduledAt()).isEqualTo("2026-03-07T10:15:00Z");
         assertThat(result.getList().get(0).getPayloadJson()).isEqualTo("{\"orderNo\":\"HO1\"}");
-        verify(notificationLogMapper).count(1L, "HELP_ORDER", "FAILED");
-        verify(notificationLogMapper).search(1L, "HELP_ORDER", "FAILED", 0, 1);
+        verify(notificationLogMapper).count(1L, 101L, "HELP_ORDER_SUBMITTED", "FAILED");
+        verify(notificationLogMapper).search(1L, 101L, "HELP_ORDER_SUBMITTED", "FAILED", 0, 1);
     }
 
     private JwtClaims pharmacistClaims() {
@@ -72,7 +72,7 @@ class AdminNotificationServiceTest {
         log.setTargetType("PHARMACIST");
         log.setTargetId(101L);
         log.setChannel("WEBSOCKET");
-        log.setBusinessType("HELP_ORDER");
+        log.setBusinessType("HELP_ORDER_SUBMITTED");
         log.setBusinessId(900L);
         log.setScheduledAt(LocalDateTime.of(2026, 3, 7, 10, 15));
         log.setSentAt(LocalDateTime.of(2026, 3, 7, 10, 16));

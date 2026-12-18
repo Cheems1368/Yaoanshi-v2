@@ -39,9 +39,10 @@ class PrescriptionControllerTest {
         FilePresignRequest request = new FilePresignRequest();
         FilePresignResponse response = new FilePresignResponse();
         response.setObjectKey("prescriptions/test.jpg");
-        when(appFileService.presign(request)).thenReturn(response);
+        TestingAuthenticationToken authentication = new TestingAuthenticationToken("patient", "token");
+        when(appFileService.presign("patient", request)).thenReturn(response);
 
-        CommonResult<FilePresignResponse> result = appFileController.presign(request);
+        CommonResult<FilePresignResponse> result = appFileController.presign(request, authentication);
 
         assertThat(result.getCode()).isEqualTo(200);
         assertThat(result.getData().getObjectKey()).isEqualTo("prescriptions/test.jpg");

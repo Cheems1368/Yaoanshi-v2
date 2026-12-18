@@ -35,16 +35,19 @@ class AppNotificationWebSocketAuthenticatorTest {
         JwtClaims claims = new JwtClaims();
         claims.setSubject("13800138000");
         claims.setAccountType("APP");
+        claims.setDomain("APP");
 
         AppAccount account = new AppAccount();
         account.setId(101L);
+        account.setTenantId(1L);
 
-        when(jwtTokenService.parse("good-token")).thenReturn(claims);
+        when(jwtTokenService.parseAccessToken("good-token")).thenReturn(claims);
         when(appPatientService.requireAppAccount("13800138000")).thenReturn(account);
 
         AppNotificationWebSocketAuthenticator.SessionTarget target = authenticator.authenticate("good-token");
 
         assertThat(target).isNotNull();
+        assertThat(target.tenantId()).isEqualTo(1L);
         assertThat(target.targetType()).isEqualTo("APP_ACCOUNT");
         assertThat(target.targetId()).isEqualTo(101L);
     }

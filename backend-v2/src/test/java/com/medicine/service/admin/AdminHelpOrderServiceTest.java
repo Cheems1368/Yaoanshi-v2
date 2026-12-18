@@ -110,6 +110,22 @@ class AdminHelpOrderServiceTest {
     }
 
     @Test
+    void assignedSubmittedOrderIsNotVisibleToOtherPharmacists() {
+        JwtClaims claims = pharmacistClaims();
+        when(professionalIdentityService.isPharmacist(claims)).thenReturn(true);
+        when(professionalIdentityService.getOrCreatePharmacistProfile(claims)).thenReturn(pharmacist(1L));
+        when(helpOrderMapper.selectById(1L, 501L)).thenReturn(helpOrder("SUBMITTED", 2L, null, null, null));
+
+        assertThatThrownBy(() -> adminHelpOrderService.getDetail(claims, 501L))
+                .isInstanceOf(BusinessException.class)
+                .hasMessage("HELP_ORDER_PERMISSION_DENIED");
+        assertThatThrownBy(() -> adminHelpOrderService.claim(claims, 501L))
+                .isInstanceOf(BusinessException.class)
+                .hasMessage("HELP_ORDER_PERMISSION_DENIED");
+        verify(helpOrderMapper, never()).updateState(any(HelpOrder.class));
+    }
+
+    @Test
     void shouldNotCountClaimAsFirstResponse() {
         JwtClaims claims = pharmacistClaims();
         when(professionalIdentityService.isPharmacist(claims)).thenReturn(true);
@@ -399,7 +415,7 @@ class AdminHelpOrderServiceTest {
         when(professionalIdentityService.isPharmacist(claims)).thenReturn(false);
         when(professionalIdentityService.isDoctor(claims)).thenReturn(true);
         when(professionalIdentityService.getOrCreateDoctorProfile(claims)).thenReturn(doctor(11L));
-        when(helpOrderMapper.selectById(1L, 806L)).thenReturn(helpOrder("WAITING_DOCTOR", 1L, "DOCTOR", 12L, 12L));
+        when(helpOrderMapper.selectById(1L, 806L)).thenReturn(helpOrder("WAITING_DOCTOR", 1L, "DOCTOR", 11L, 12L));
 
         assertThatThrownBy(() -> adminHelpOrderService.doctorDecision(claims, 806L, request))
                 .isInstanceOf(BusinessException.class)

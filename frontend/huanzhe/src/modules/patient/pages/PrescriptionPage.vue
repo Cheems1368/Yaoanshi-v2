@@ -93,7 +93,17 @@
                 <p>患者：{{ record.patientName }} / {{ record.hospitalPatientId }}</p>
                 <p>OCR 状态：{{ mapOcrStatus(record.ocrStatus) }}</p>
                 <p>提交时间：{{ formatDate(record.createdAt) }}</p>
-                <p>附件：{{ record.attachments[0]?.originalFilename || '待对象存储接入' }}</p>
+                <div v-for="attachment in record.attachments" :key="attachment.id">
+                  <p>{{ attachment.originalFilename }}</p>
+                  <ion-button fill="outline" size="small" @click="activeAttachment = activeAttachment === attachment ? null : attachment">
+                    {{ activeAttachment === attachment ? '关闭原图' : '查看原图' }}
+                  </ion-button>
+                  <template v-if="activeAttachment === attachment">
+                    <img v-if="attachmentMedia.get(attachment.downloadUrl)?.url"
+                      :src="attachmentMedia.get(attachment.downloadUrl)?.url" :alt="attachment.originalFilename" />
+                    <p v-else-if="attachmentMedia.get(attachment.downloadUrl)?.failed">原图暂不可用。</p>
+                  </template>
+                </div>
               </article>
             </div>
           </ion-card-content>
@@ -147,7 +157,7 @@
 
 <script setup lang="ts">
 import CareOperator from '@/shared/components/CareOperator.vue'
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, ref } from 'vue'
 import {
   IonBackButton,
   IonButton,
@@ -166,13 +176,17 @@ import {
   IonTextarea,
   IonTitle,
   IonToast,
-  IonToolbar
+  IonToolbar,
+  onIonViewDidLeave,
+  onIonViewWillEnter
 } from '@ionic/vue'
+import { useAttachmentMedia } from '@/modules/patient/composables/useAttachmentMedia'
 import { useRouter } from 'vue-router'
 import {
   ddiService,
   prescriptionService,
   type AppDdiAlert,
+  type PrescriptionAttachmentDTO,
   type PrescriptionDTO
 } from '@/modules/patient/api/mvp'
 
@@ -189,6 +203,9 @@ const historyLoading = ref(false)
 const showToast = ref(false)
 const toastMessage = ref('')
 const uploadRecords = ref<PrescriptionDTO[]>([])
+const activeAttachment = ref<PrescriptionAttachmentDTO | null>(null)
+const attachmentMedia = useAttachmentMedia(() => activeAttachment.value ? [activeAttachment.value] : [])
+onIonViewDidLeave(() => { activeAttachment.value = null })
 const showDdiModal = ref(false)
 const pendingDdiAlerts = ref<AppDdiAlert[]>([])
 const pendingUploadFile = ref<File | null>(null)
@@ -498,7 +515,7 @@ onBeforeUnmount(() => {
   revokePreview()
 })
 
-onMounted(() => {
+onIonViewWillEnter(() => {
   loadUploadHistory()
 })
 </script>

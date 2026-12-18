@@ -7,8 +7,6 @@ import org.springframework.web.socket.WebSocketSession;
 import org.springframework.web.socket.handler.TextWebSocketHandler;
 import org.springframework.web.util.UriComponentsBuilder;
 
-import java.util.Objects;
-
 @Component
 public class AdminNotificationWebSocketHandler extends TextWebSocketHandler {
 
@@ -48,7 +46,7 @@ public class AdminNotificationWebSocketHandler extends TextWebSocketHandler {
         }
         session.getAttributes().put("targetType", target.targetType());
         session.getAttributes().put("targetId", target.targetId());
-        realtimeService.register(session, target.targetType(), target.targetId());
+        realtimeService.register(session, target.tenantId(), target.targetType(), target.targetId());
     }
 
     @Override

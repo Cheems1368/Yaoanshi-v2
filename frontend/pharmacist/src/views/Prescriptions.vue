@@ -123,11 +123,11 @@
             <article v-for="attachment in detail.attachments" :key="attachment.id" class="attachment-card">
               <strong>{{ attachment.originalFilename }}</strong>
               <el-image
-                v-if="attachment.downloadUrl"
+                v-if="attachmentMedia.get(attachment.downloadUrl)?.url"
                 :key="imageAttempt"
                 class="prescription-image"
-                :src="attachment.downloadUrl"
-                :preview-src-list="[attachment.downloadUrl]"
+                :src="attachmentMedia.get(attachment.downloadUrl)?.url"
+                :preview-src-list="[attachmentMedia.get(attachment.downloadUrl)?.url]"
                 preview-teleported
                 fit="contain"
                 alt="原始处方图片，点击放大核对"
@@ -135,7 +135,6 @@
                 @error="markImageFailed(attachment.id)"
               />
               <span>{{ attachment.mimeType }} / {{ formatSize(attachment.sizeBytes) }}</span>
-              <span>对象键：{{ attachment.objectKey }}</span>
               <span v-if="imageStates[attachment.id] === 'loaded'">点击图片放大核对原始处方</span>
             </article>
           </div>
@@ -242,6 +241,7 @@
 </template>
 
 <script setup>
+import { useAttachmentMedia } from '@/utils/attachmentMedia'
 import { careOperatorText } from '@/utils/careOperator'
 import { computed, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
@@ -288,7 +288,7 @@ const imagesReady = computed(() =>
 )
 const imageUnavailable = computed(() =>
   !attachments.value.length ||
-  attachments.value.some((attachment) => !attachment.downloadUrl || imageStates.value[attachment.id] === 'error')
+  attachments.value.some((attachment) => attachmentMedia.get(attachment.downloadUrl)?.failed || imageStates.value[attachment.id] === 'error')
 )
 const parsedItemCount = computed(() => {
   const count = Number(originalItemCount.value)
@@ -385,6 +385,14 @@ const markImageFailed = (id) => {
   imageStates.value[id] = 'error'
   clearItemReviews()
 }
+
+const attachmentMedia = useAttachmentMedia(
+  () => detailVisible.value ? attachments.value : [],
+  () => imageAttempt.value,
+  path => {
+    for (const attachment of attachments.value.filter(item => item.downloadUrl === path)) markImageFailed(attachment.id)
+  }
+)
 
 const retryImages = async () => {
   if (!detail.value?.id || imageRetrying.value) return

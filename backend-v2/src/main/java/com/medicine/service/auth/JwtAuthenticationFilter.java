@@ -30,7 +30,7 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
         String authorization = request.getHeader("Authorization");
         if (StringUtils.hasText(authorization) && authorization.startsWith("Bearer ")) {
             String token = authorization.substring(7);
-            JwtClaims claims = jwtTokenService.parse(token);
+            JwtClaims claims = jwtTokenService.parseAccessToken(token);
             if (claims != null) {
                 List<SimpleGrantedAuthority> authorities = claims.getRoles() == null
                         ? Collections.emptyList()

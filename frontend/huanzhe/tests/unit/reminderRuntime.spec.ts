@@ -4,7 +4,8 @@ const mocks = vi.hoisted(() => ({
   values: new Map<string, string>(),
   cancel: vi.fn(), schedule: vi.fn(), submit: vi.fn(), correct: vi.fn(), getWindow: vi.fn(),
   today: vi.fn(), auth: 'authenticated', permission: 'granted', exact: 'granted',
-  account: { mobile: 'demo-patient', bound: true, accountType: 'PATIENT', careBindingId: 4 }
+  generation: 0, careGeneration: 0,
+  account: { accountId: 3, mobile: 'demo-patient', patient: { id: 1 }, bound: true, accountType: 'PATIENT', careBindingId: 4 }
 }))
 vi.mock('@/utils/patientNative', () => ({ usesNativePatientSession: () => false, patientNative: {} }))
 vi.mock('@capacitor/core', () => ({ Capacitor: { getPlatform: () => 'android' } }))
@@ -21,7 +22,11 @@ vi.mock('@capacitor/local-notifications', () => ({ LocalNotifications: {
   checkExactNotificationSetting: async () => ({ exact_alarm: mocks.exact }),
   createChannel: vi.fn(), schedule: mocks.schedule, addListener: vi.fn()
 } }))
-vi.mock('@/app/session', () => ({ patientSession: { getAuthStatus: () => mocks.auth } }))
+vi.mock('@/app/session', () => ({ patientSession: {
+  getAuthStatus: () => mocks.auth,
+  getSessionGeneration: () => mocks.generation,
+  getCareGeneration: () => mocks.careGeneration
+} }))
 vi.mock('@/shared/http/client', () => ({ httpService: { restoreSession: vi.fn() } }))
 vi.mock('@/modules/patient/api/mvp', () => ({
   appAuthService: {getCurrentAccount: async () => ({ data: mocks.account })},
@@ -33,7 +38,8 @@ describe('native reminder persistence and replay', () => {
   beforeEach(() => {
     vi.resetModules(); vi.clearAllMocks(); mocks.values.clear()
     mocks.auth = 'authenticated'
-    mocks.account = { mobile: 'demo-patient', bound: true, accountType: 'PATIENT', careBindingId: 4 }
+    mocks.generation = mocks.careGeneration = 0
+    mocks.account = { accountId: 3, mobile: 'demo-patient', patient: { id: 1 }, bound: true, accountType: 'PATIENT', careBindingId: 4 }
     mocks.permission = 'granted'; mocks.exact = 'granted'
     Object.defineProperty(navigator, 'onLine', {value: true, configurable: true})
     vi.stubGlobal('crypto', { randomUUID: () => '018b3786-550e-48ed-a2b9-8f5b81783735' })
@@ -53,7 +59,7 @@ describe('native reminder persistence and replay', () => {
     expect(runtime.reminderState.ready).toBe(true)
     expect(mocks.cancel).not.toHaveBeenCalled()
     expect(mocks.schedule).toHaveBeenCalledTimes(1)
-    expect(mocks.values.get('medication-reminders-owner')).toBe('demo-patient:1')
+    expect(mocks.values.get('medication-reminders-owner')).toBe('3:1')
   })
 
   it('durably stores offline taken time without sending a request', async () => {
@@ -61,7 +67,7 @@ describe('native reminder persistence and replay', () => {
     await runtime.syncReminders()
     Object.defineProperty(navigator, 'onLine', {value: false, configurable: true})
     await runtime.recordTaken(runtime.reminderState.cache.window!.tasks[0])
-    const saved = JSON.parse(mocks.values.get('medication-reminders:demo-patient:1')!)
+    const saved = JSON.parse(mocks.values.get('medication-reminders:3:1')!)
     expect(saved.pending).toHaveLength(1)
     expect(saved.pending[0].actualTakenAt).toBeTruthy()
     expect(saved.pending[0].expectedLastEffectiveCheckinId).toBeNull()
@@ -101,7 +107,7 @@ describe('native reminder persistence and replay', () => {
     vi.stubGlobal('crypto', { randomUUID: () => correctionId })
     await runtime.resolveConflict(pending, correct)
     await runtime.syncReminders()
-    const saved = JSON.parse(mocks.values.get('medication-reminders:demo-patient:1')!)
+    const saved = JSON.parse(mocks.values.get('medication-reminders:3:1')!)
     expect(mocks.submit).toHaveBeenCalledTimes(1)
     if (correct) {
       expect(mocks.correct).toHaveBeenCalledTimes(1)
@@ -148,7 +154,7 @@ describe('native reminder persistence and replay', () => {
     for (let i = 0; i < 20; i++) await Promise.resolve()
     expect(mocks.values.has('medication-reminders-owner')).toBe(false)
     expect(runtime.reminderState.ready).toBe(false)
-    expect(JSON.parse(mocks.values.get('medication-reminders:demo-patient:1')!).pending).toHaveLength(1)
+    expect(JSON.parse(mocks.values.get('medication-reminders:3:1')!).pending).toHaveLength(1)
   })
 
   it('never schedules patient due-time alarms for a family account', async () => {
@@ -158,7 +164,7 @@ describe('native reminder persistence and replay', () => {
     expect(runtime.reminderState.ready).toBe(true)
     expect(mocks.schedule).not.toHaveBeenCalled()
     expect(runtime.reminderState.active).toHaveLength(0)
-    expect(mocks.values.get('medication-reminders-owner')).toBe('demo-patient:1:family:4')
+    expect(mocks.values.get('medication-reminders-owner')).toBe('3:1:family:4')
   })
 
   it('removes family offline records after server authorization is revoked', async () => {
@@ -171,7 +177,7 @@ describe('native reminder persistence and replay', () => {
     Object.defineProperty(navigator, 'onLine', { value: true, configurable: true })
     await runtime.syncReminders()
     expect(mocks.submit).not.toHaveBeenCalled()
-    expect(mocks.values.has('medication-reminders:demo-patient:1:family:4')).toBe(false)
+    expect(mocks.values.has('medication-reminders:3:1:family:4')).toBe(false)
     expect(runtime.reminderState.ready).toBe(false)
   })
 
@@ -186,5 +192,34 @@ describe('native reminder persistence and replay', () => {
     await runtime.syncReminders()
     expect(mocks.submit).not.toHaveBeenCalled()
     expect(runtime.reminderState.cache.pending).toHaveLength(0)
+    expect(mocks.values.get('medication-reminders-owner')).toBe('3:1:family:7')
+  })
+
+  it('keeps a queued family checkin scoped to the original binding on replay', async () => {
+    mocks.account.accountType = 'FAMILY'
+    const runtime = await import('../../src/modules/patient/reminders/service')
+    await runtime.syncReminders()
+    Object.defineProperty(navigator, 'onLine', { value: false, configurable: true })
+    await runtime.recordTaken(runtime.reminderState.cache.window!.tasks[0])
+    expect(runtime.reminderState.cache.pending[0]).toMatchObject({ owner: '3:1:family:4', careBindingId: 4 })
+    Object.defineProperty(navigator, 'onLine', { value: true, configurable: true })
+    await runtime.syncReminders()
+    expect(mocks.submit).toHaveBeenCalledWith(expect.objectContaining({ careBindingId: 4 }))
+  })
+
+  it('ignores a reminder window received after the signed-in account changed', async () => {
+    let finish!: (value: unknown) => void
+    const windowResponse = new Promise(resolve => { finish = resolve })
+    const started = new Promise<void>(resolve => {
+      mocks.getWindow.mockImplementationOnce(() => { resolve(); return windowResponse })
+    })
+    const runtime = await import('../../src/modules/patient/reminders/service')
+    const sync = runtime.syncReminders()
+    await started
+    mocks.generation++
+    finish({ data: { patientId: 1, tasks: [] } })
+    await sync
+    expect(runtime.reminderState.ready).toBe(false)
+    expect(mocks.values.has('medication-reminders-owner')).toBe(false)
   })
 })

@@ -42,8 +42,13 @@ service.interceptors.request.use(
 )
 
 service.interceptors.response.use(
-  (response) => {
-    const payload = response.data || {}
+  async (response) => {
+    if (response.config.responseType === 'blob' && response.data instanceof Blob && !response.data.type.includes('json')) {
+      return response.data
+    }
+    const payload = response.data instanceof Blob
+      ? await response.data.text().then(JSON.parse).catch(() => ({}))
+      : response.data || {}
     const code = payload.code
     const message = extractMessage(payload)
 
@@ -51,7 +56,7 @@ service.interceptors.response.use(
       return payload
     }
 
-    ElMessage.error(code === 40011 ? '工单状态已变化，请查看最新状态' : message)
+    if (!response.config.skipErrorToast) ElMessage.error(code === 40011 ? '工单状态已变化，请查看最新状态' : message)
     return Promise.reject(Object.assign(new Error(message), { code, response }))
   },
   async (error) => {
@@ -77,9 +82,11 @@ service.interceptors.response.use(
       }
 
       await userStore.logoutAction({ silent: true })
-      ElMessage.error('登录已过期，请重新登录')
+      if (!originalRequest.skipErrorToast) ElMessage.error('登录已过期，请重新登录')
       return Promise.reject(error)
     }
+
+    if (error.config?.skipErrorToast) return Promise.reject(error)
 
     if (status === 403) {
       ElMessage.error('没有权限访问该资源')
@@ -98,10 +105,15 @@ service.interceptors.response.use(
 export default function request(config) {
   if (!isNative) return service(config)
   return nativeRequest(config).then((payload) => {
+    if (config.signal?.aborted) throw new DOMException('Request aborted', 'AbortError')
+    if (config.responseType === 'blob' && API_SUCCESS_CODES.includes(payload.code) && typeof payload.data?.base64 === 'string') {
+      const bytes = Uint8Array.from(atob(payload.data.base64), char => char.charCodeAt(0))
+      return new Blob([bytes], { type: payload.data.contentType })
+    }
     if (API_SUCCESS_CODES.includes(payload.code)) return payload
     throw Object.assign(new Error(extractMessage(payload)), { code: payload.code })
   }).catch((error) => {
-    if (!config.skipAuthRefresh) ElMessage.error(error.message || DEFAULT_ERROR_MESSAGE)
+    if (!config.skipAuthRefresh && !config.skipErrorToast) ElMessage.error(error.message || DEFAULT_ERROR_MESSAGE)
     throw error
   })
 }

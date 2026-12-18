@@ -1,3 +1,4 @@
+import { patientSession } from '@/app/session'
 import { checkinRequestId, type ReminderWindow } from '@/modules/patient/reminders/model'
 import { httpService } from '@/shared/http/client'
 
@@ -436,6 +437,7 @@ export const medicationService = {
 
   submitCheckin(payload: {
     doseTaskId: number
+    careBindingId?: number
     clientRequestId?: string
     expectedLastEffectiveCheckinId?: number | null
     result: string
@@ -444,6 +446,7 @@ export const medicationService = {
     skipReason?: string
   }) {
     return httpService.post<CheckinRecordDTO>('/app-api/checkins', {
+      careBindingId: patientSession.getCareBindingId() ?? undefined,
       ...payload,
       clientRequestId: payload.clientRequestId ?? checkinRequestId(),
       expectedLastEffectiveCheckinId: payload.expectedLastEffectiveCheckinId ?? null
@@ -453,6 +456,7 @@ export const medicationService = {
   correctCheckin(
     checkinId: number,
     payload: {
+      careBindingId?: number
       clientRequestId?: string
       expectedLastEffectiveCheckinId?: number | null
       result: string
@@ -462,6 +466,7 @@ export const medicationService = {
     }
   ) {
     return httpService.put<CheckinRecordDTO>(`/app-api/checkins/${checkinId}/correct`, {
+      careBindingId: patientSession.getCareBindingId() ?? undefined,
       ...payload,
       clientRequestId: payload.clientRequestId ?? checkinRequestId(),
       expectedLastEffectiveCheckinId: payload.expectedLastEffectiveCheckinId === undefined

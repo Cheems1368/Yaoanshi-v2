@@ -25,6 +25,7 @@ import com.medicine.repository.medication.MedicationPlanMapper;
 import com.medicine.service.auth.JwtClaims;
 import com.medicine.service.auth.ProfessionalIdentityService;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
 import java.time.LocalDate;
@@ -97,9 +98,10 @@ public class AdminPatientService {
         return buildDetailDto(claims.getTenantId(), patient);
     }
 
+    @Transactional
     public AdminPatientDetailDTO updatePatient(JwtClaims claims, Long patientId, AdminPatientUpdateRequest request) {
         PharmacistProfile pharmacistProfile = professionalIdentityService.getOrCreatePharmacistProfile(claims);
-        Patient patient = requireAccessiblePatient(claims.getTenantId(), patientId, pharmacistProfile);
+        Patient patient = requireAccessiblePatient(patientMapper.selectByIdForUpdate(claims.getTenantId(), patientId), pharmacistProfile);
 
         Map<String, Object> beforeMedicalHistory = parseMedicalHistory(patient.getMedicalHistoryJson());
         Map<String, Object> mergedMedicalHistory = mergeMedicalHistory(beforeMedicalHistory, request.getMedicalHistory(), request.getAbcd2Input());
@@ -363,7 +365,13 @@ public class AdminPatientService {
     }
 
     Patient requireAccessiblePatient(Long tenantId, Long patientId, PharmacistProfile pharmacistProfile) {
-        Patient patient = requirePatient(tenantId, patientId);
+        return requireAccessiblePatient(patientMapper.selectByIdAndTenant(tenantId, patientId), pharmacistProfile);
+    }
+
+    private Patient requireAccessiblePatient(Patient patient, PharmacistProfile pharmacistProfile) {
+        if (patient == null) {
+            throw new BusinessException(ErrorCode.PATIENT_NOT_FOUND.getCode(), ErrorCode.PATIENT_NOT_FOUND.getMessage());
+        }
         if (patient.getBoundByPharmacistId() != null && !patient.getBoundByPharmacistId().equals(pharmacistProfile.getId())) {
             throw new BusinessException(
                     ErrorCode.PATIENT_MANAGEMENT_PERMISSION_DENIED.getCode(),

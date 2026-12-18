@@ -13,7 +13,7 @@ import java.util.concurrent.Executors;
 
 @CapacitorPlugin(name = "PatientCare")
 public class PatientCarePlugin extends Plugin {
-    private final ExecutorService requests = Executors.newCachedThreadPool();
+    private final ExecutorService requests = Executors.newSingleThreadExecutor();
     private static PatientCarePlugin current;
 
     @Override public void load() { current = this; }
@@ -23,13 +23,14 @@ public class PatientCarePlugin extends Plugin {
         String method = call.getString("method", "GET");
         String path = call.getString("path", "");
         JSONObject body = call.getObject("body", new JSObject());
+        boolean download = "blob".equals(call.getString("responseType"));
         requests.execute(() -> {
             try {
                 if (path.equals("/app-api/auth/session/login") || path.equals("/app-api/auth/session/logout")) {
                     getContext().stopService(new Intent(getContext(), FamilyCareService.class));
                     FamilyCareService.clearNotifications(getContext());
                 }
-                JSONObject result = PatientNativeSession.INSTANCE.request(method, path, body);
+                JSONObject result = PatientNativeSession.INSTANCE.request(method, path, body, download);
                 call.resolve(new JSObject(result.toString()));
             } catch (Exception error) { call.reject("Network error"); }
         });
@@ -70,5 +71,12 @@ public class PatientCarePlugin extends Plugin {
     static void publish(String event, JSObject data) {
         PatientCarePlugin plugin = current;
         if (plugin != null) plugin.getActivity().runOnUiThread(() -> plugin.notifyListeners(event, data));
+    }
+
+    static void publishForSession(String event, JSObject data, long generation) {
+        PatientCarePlugin plugin = current;
+        if (plugin != null) plugin.getActivity().runOnUiThread(() -> {
+            if (plugin == current && PatientNativeSession.INSTANCE.generation == generation) plugin.notifyListeners(event, data);
+        });
     }
 }

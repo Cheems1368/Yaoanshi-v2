@@ -29,7 +29,7 @@ import com.medicine.service.app.AppDdiScreeningService;
 import com.medicine.service.auth.JwtClaims;
 import com.medicine.service.auth.ProfessionalIdentityService;
 import com.medicine.service.ocr.OcrService;
-import com.medicine.service.storage.S3CompatibleObjectStorage;
+import com.medicine.service.storage.AttachmentDownloadPath;
 import org.springframework.stereotype.Service;
 import com.medicine.service.app.CareOperationService;
 import org.springframework.transaction.annotation.Isolation;
@@ -64,7 +64,6 @@ public class AdminPrescriptionService {
     private final ProfessionalIdentityService professionalIdentityService;
     private final AppDdiScreeningService appDdiScreeningService;
     private final ObjectMapper objectMapper;
-    private final S3CompatibleObjectStorage objectStorage;
 
     public AdminPrescriptionService(
             CareOperationService careOperations,
@@ -77,8 +76,7 @@ public class AdminPrescriptionService {
             DdiScreeningLogMapper ddiScreeningLogMapper,
             ProfessionalIdentityService professionalIdentityService,
             AppDdiScreeningService appDdiScreeningService,
-            ObjectMapper objectMapper,
-            S3CompatibleObjectStorage objectStorage
+            ObjectMapper objectMapper
     ) {
         this.careOperations = careOperations;
         this.prescriptionMapper = prescriptionMapper;
@@ -91,30 +89,34 @@ public class AdminPrescriptionService {
         this.professionalIdentityService = professionalIdentityService;
         this.appDdiScreeningService = appDdiScreeningService;
         this.objectMapper = objectMapper;
-        this.objectStorage = objectStorage;
     }
 
     public PageResult<PrescriptionDTO> getPrescriptions(JwtClaims claims, String keyword, String status, int pageNo, int pageSize) {
-        professionalIdentityService.getOrCreatePharmacistProfile(claims);
+        Long pharmacistId = professionalIdentityService.getOrCreatePharmacistProfile(claims).getId();
         int normalizedPageNo = Math.max(pageNo, 1);
         int normalizedPageSize = Math.min(Math.max(pageSize, 1), 50);
         int offset = (normalizedPageNo - 1) * normalizedPageSize;
-        List<Prescription> rows = prescriptionMapper.searchForAdmin(claims.getTenantId(), normalize(keyword), normalize(status), offset, normalizedPageSize);
-        long total = prescriptionMapper.countForAdmin(claims.getTenantId(), normalize(keyword), normalize(status));
+        List<Prescription> rows = prescriptionMapper.searchForAdmin(claims.getTenantId(), pharmacistId,
+                normalize(keyword), normalize(status), offset, normalizedPageSize);
+        long total = prescriptionMapper.countForAdmin(claims.getTenantId(), pharmacistId, normalize(keyword), normalize(status));
         return new PageResult<>(normalizedPageNo, normalizedPageSize, total, rows.stream().map(row -> toDto(claims.getTenantId(), row, false)).toList());
     }
 
     public PrescriptionDTO getPrescriptionDetail(JwtClaims claims, Long prescriptionId) {
-        professionalIdentityService.getOrCreatePharmacistProfile(claims);
-        Prescription prescription = requirePrescription(prescriptionMapper.selectByIdAndTenant(claims.getTenantId(), prescriptionId));
+        Prescription prescription = requireViewAccess(claims, prescriptionId);
         return toDto(claims.getTenantId(), prescription, true);
+    }
+
+    public Prescription requireViewAccess(JwtClaims claims, Long prescriptionId) {
+        Long pharmacistId = professionalIdentityService.getOrCreatePharmacistProfile(claims).getId();
+        return requirePrescription(prescriptionMapper.selectForPharmacist(claims.getTenantId(), prescriptionId, pharmacistId));
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED, noRollbackFor = DdiConfirmationRequiredException.class)
     public PrescriptionDTO confirmPrescription(JwtClaims claims, Long prescriptionId, PrescriptionConfirmRequest request) {
         List<PrescriptionConfirmRequest.ItemInput> items = requireReviewedItems(request);
         PharmacistProfile pharmacistProfile = professionalIdentityService.getOrCreatePharmacistProfile(claims);
-        Prescription prescription = requirePendingReview(claims.getTenantId(), prescriptionId);
+        Prescription prescription = requirePendingReview(claims.getTenantId(), prescriptionId, pharmacistProfile.getId());
 
         LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC).truncatedTo(ChronoUnit.SECONDS);
         String operator = "pharmacist-" + pharmacistProfile.getId();
@@ -161,7 +163,7 @@ public class AdminPrescriptionService {
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public PrescriptionDTO rejectPrescription(JwtClaims claims, Long prescriptionId, PrescriptionRejectRequest request) {
         PharmacistProfile pharmacistProfile = professionalIdentityService.getOrCreatePharmacistProfile(claims);
-        Prescription prescription = requirePendingReview(claims.getTenantId(), prescriptionId);
+        Prescription prescription = requirePendingReview(claims.getTenantId(), prescriptionId, pharmacistProfile.getId());
         if (request == null || !StringUtils.hasText(request.getReason())) {
             throw new BusinessException(400, "BAD_REQUEST");
         }
@@ -176,11 +178,16 @@ public class AdminPrescriptionService {
         return toDto(claims.getTenantId(), prescription, true);
     }
 
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public AdminDdiRiskCardDTO confirmScreening(JwtClaims claims, Long screeningId, DdiScreeningConfirmRequest request) {
         PharmacistProfile pharmacistProfile = professionalIdentityService.getOrCreatePharmacistProfile(claims);
         DdiScreeningLog log = ddiScreeningLogMapper.selectByIdAndTenant(claims.getTenantId(), screeningId);
         if (log == null) {
             throw new BusinessException(ErrorCode.DDI_SCREENING_NOT_FOUND.getCode(), ErrorCode.DDI_SCREENING_NOT_FOUND.getMessage());
+        }
+        if (log.getPrescriptionId() != null) {
+            requirePrescription(prescriptionMapper.selectForPharmacistReview(
+                    claims.getTenantId(), log.getPrescriptionId(), pharmacistProfile.getId()));
         }
         LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
         String note = request == null || !StringUtils.hasText(request.getNote()) ? "Reviewed by pharmacist" : request.getNote().trim();
@@ -207,8 +214,8 @@ public class AdminPrescriptionService {
         return prescription;
     }
 
-    private Prescription requirePendingReview(Long tenantId, Long prescriptionId) {
-        Prescription prescription = requirePrescription(prescriptionMapper.selectByIdAndTenantForReview(tenantId, prescriptionId));
+    private Prescription requirePendingReview(Long tenantId, Long prescriptionId, Long pharmacistId) {
+        Prescription prescription = requirePrescription(prescriptionMapper.selectForPharmacistReview(tenantId, prescriptionId, pharmacistId));
         if (!"UPLOADED".equals(prescription.getStatus()) && !"OCR_DONE".equals(prescription.getStatus())) {
             throw new BusinessException(409, "PRESCRIPTION_REVIEW_STATE_CONFLICT");
         }
@@ -328,13 +335,8 @@ public class AdminPrescriptionService {
                 dto.setOriginalFilename(fileAsset.getOriginalFilename());
                 dto.setMimeType(fileAsset.getMimeType());
                 dto.setSizeBytes(fileAsset.getSizeBytes());
-                dto.setObjectKey(fileAsset.getObjectKey());
                 if (StringUtils.hasText(fileAsset.getObjectKey())) {
-                    try {
-                        dto.setDownloadUrl(objectStorage.createPresignedDownloadUrl(fileAsset.getObjectKey()));
-                    } catch (RuntimeException ignored) {
-                        // Keep the attachment available for a later signing retry.
-                    }
+                    dto.setDownloadUrl(AttachmentDownloadPath.prescription(null, prescriptionId, attachment.getId()));
                 }
             }
             return dto;

@@ -66,6 +66,11 @@ class HelpOrderMySqlTest {
 
     @BeforeEach
     void seedPatient() {
+        jdbc.update("""
+                INSERT INTO doctor_profile (id, system_user_id, real_name, tenant_id, create_time, update_time)
+                VALUES (11, 11, 'Simulated doctor', 1, UTC_TIMESTAMP(), UTC_TIMESTAMP())
+                ON DUPLICATE KEY UPDATE id = id
+                """);
         String key = UUID.randomUUID().toString();
         jdbc.update("""
                 INSERT INTO patient (hospital_patient_id,mobile,name,tenant_id,create_time,update_time)
@@ -74,8 +79,10 @@ class HelpOrderMySqlTest {
         patientId = jdbc.queryForObject("SELECT id FROM patient WHERE hospital_patient_id=?", Long.class, key);
         Patient patient = new Patient();
         patient.setId(patientId);
+        patient.setTenantId(1L);
         AppAccount account = new AppAccount();
         account.setId(patientId);
+        account.setTenantId(1L);
         when(appPatient.requireAccessContext("test-subject"))
                 .thenReturn(new AppPatientService.AccessContext(account, patient, "PATIENT", null));
         DoctorProfile doctorProfile = new DoctorProfile();

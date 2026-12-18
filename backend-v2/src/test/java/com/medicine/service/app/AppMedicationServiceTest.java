@@ -7,6 +7,7 @@ import com.medicine.api.dto.medication.CheckinSubmitRequest;
 import com.medicine.common.exception.BusinessException;
 import com.medicine.domain.identity.AppAccount;
 import com.medicine.domain.identity.Patient;
+import com.medicine.domain.identity.PatientFamilyBinding;
 import com.medicine.domain.medication.MedicationCheckinRecord;
 import com.medicine.domain.medication.MedicationDoseTask;
 import com.medicine.repository.identity.PatientFamilyBindingMapper;
@@ -76,6 +77,22 @@ class AppMedicationServiceTest {
 
     @InjectMocks
     private AppMedicationService appMedicationService;
+
+    @Test
+    void familyReplayMustMatchCurrentBindingBeforeReadingAnyRecord() {
+        var owner = accessContext();
+        var current = new PatientFamilyBinding();
+        current.setId(42L);
+        when(appPatientService.requireAccessContext("family")).thenReturn(
+                new AppPatientService.AccessContext(owner.appAccount(), owner.patient(), "FAMILY", current));
+        var submit = new CheckinSubmitRequest();
+        submit.setCareBindingId(41L);
+        assertThatThrownBy(() -> appMedicationService.submitCheckin("family", submit))
+                .isInstanceOf(BusinessException.class).hasMessage("PATIENT_ACCESS_REVOKED");
+        assertThatThrownBy(() -> appMedicationService.correctCheckin("family", 701L, new CheckinCorrectRequest()))
+                .isInstanceOf(BusinessException.class).hasMessage("PATIENT_ACCESS_REVOKED");
+        org.mockito.Mockito.verifyNoInteractions(medicationCheckinRecordMapper, medicationDoseTaskMapper, careOperations, events);
+    }
 
     @Test
     void shouldRejectCorrectionWhenEditWindowExpired() {

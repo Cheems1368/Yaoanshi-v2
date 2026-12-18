@@ -101,13 +101,13 @@
             <div v-if="event.attachments?.length" class="attachment-grid">
               <template v-for="attachment in event.attachments" :key="attachment.fileAssetId">
                 <el-image
-                  v-if="attachment.attachmentType !== 'AUDIO'"
-                  :src="attachment.downloadUrl" :alt="attachment.originalFilename" fit="cover"
-                  :preview-src-list="[attachment.downloadUrl]" preview-teleported
+                  v-if="attachment.attachmentType !== 'AUDIO' && attachmentMedia.get(attachment.downloadUrl)?.url"
+                  :src="attachmentMedia.get(attachment.downloadUrl)?.url" :alt="attachment.originalFilename" fit="cover"
+                  :preview-src-list="[attachmentMedia.get(attachment.downloadUrl)?.url]" preview-teleported
                 />
-                <div v-else class="audio-attachment">
+                <div v-else-if="attachment.attachmentType === 'AUDIO'" class="audio-attachment">
                   <div class="audio-attachment__player">
-                    <audio :src="attachment.downloadUrl" controls preload="metadata" />
+                    <audio v-if="attachmentMedia.get(attachment.downloadUrl)?.url" :src="attachmentMedia.get(attachment.downloadUrl)?.url" controls preload="metadata" />
                     <span>{{ attachment.durationSeconds || 1 }}″</span>
                   </div>
                   <p v-if="attachment.voiceTranscript?.text">转写：{{ attachment.voiceTranscript.text }}</p>
@@ -122,6 +122,7 @@
                     {{ transcriptActionText(attachment.voiceTranscript?.status) }}
                   </el-button>
                 </div>
+                <span v-if="attachmentMedia.get(attachment.downloadUrl)?.failed">附件暂不可用</span>
               </template>
             </div>
           </div>
@@ -151,6 +152,7 @@
 </template>
 
 <script setup>
+import { useAttachmentMedia } from '@/utils/attachmentMedia'
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ArrowLeft, Refresh, User } from '@element-plus/icons-vue'
@@ -205,6 +207,8 @@ const orders = ref([])
 const loading = ref(false)
 const selectedOrder = computed(() => Number(route.params.id) || null)
 const detail = ref(null)
+const attachmentMedia = useAttachmentMedia(() => detail.value?.id === selectedOrder.value
+  ? (detail.value.events || []).flatMap(event => event.attachments || []) : [])
 const detailLoading = ref(false)
 const notificationHint = ref('')
 const transcribingId = ref(null)

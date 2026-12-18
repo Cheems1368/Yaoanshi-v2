@@ -177,6 +177,7 @@ const handleLogin = async () => {
     const mobile = normalizedMobile.value
     const otpCode = normalizedOtpCode.value
     const deviceId = patientSession.ensureDeviceId()
+    patientSession.startLogin()
     const response = await appAuthService.login({
       mobile,
       otpCode,
@@ -189,8 +190,8 @@ const handleLogin = async () => {
     patientSession.setDeviceId(response.data.deviceId || deviceId)
     patientSession.setMobile(mobile)
 
-    await syncGateState()
     const account = await refreshCareAccount()
+    await syncGateState()
     showMessage('登录成功')
 
     window.setTimeout(() => {

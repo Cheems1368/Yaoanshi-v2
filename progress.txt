@@ -18,6 +18,7 @@ Project
 - 药按时 | 医院试用准备周期 | 顺序见 Standard document/IMPLEMENTATION_PLAN.md
 
 Branch / Context
+- 2026-12-17 | D:/yaoanshi | codex/sec-005-ai-data-boundary @ 9d4cbff 加本地差异。当前验收不代表主线集成。
 - 2026-12-12 | D:/yaoanshi | codex/sec-005-ai-data-boundary @ ead0620 + 本地修改及未跟踪文件。仅团队模拟数据，未上线。下列历史 PR 信息不表示当前远端状态。
 - 本地 main @ 8f0577c 与 HEAD 各有 21 / 13 个独有提交。另有 OCR、T9 后端、患者端、发布工作树。当前成果不能靠检出 HEAD 还原。比赛相关/ 下7份文件尚未跟踪。未确认可恢复基线前不跨树搬运。
 
@@ -27,6 +28,7 @@ Historical delivery context (through 2026-10-29)
 - Active surfaces: patient/family shared Web and APK, invitations/authorization/operator audit/reminders, isolated backend/Web/storage and Redmi K20 Pro; independent professional sessions retained
 
 Current State
+- 2026-12-17 | 研发1.11 隐私与数据权限隔离通过分支模拟验证，阶段 1 业务节点 11/11，阶段验收待执行。见 reportdocs/stage-1.11.md 与 E19。
 - 2026-12-15 | 研发1.7 工单并发与部分失败修复已通过隔离 MySQL 两轮验证，见 reportdocs/stage-1.7.md 与 E15。当前为分支工作区验证。
 - 2026-12-13 | 研发1.4 已完成当前分支模拟验收，见 reportdocs/stage-1.4.md 与 E10。V17 仅应用于隔离模拟库。
 - 2026-12-12 | 节点报告与专项验收统一见 reportdocs/README.md。辅助目录保存实验数据和复跑入口。
@@ -55,13 +57,14 @@ Current State
 - Last session (2026-03-27): Phase A–F completed (see below)
 
 In Progress
-- 研发1安全与正确性 | 研发1.1～1.7 已有节点报告。当前等待交付 1.7 验收结果。
+- 研发1安全与正确性 | 1.1～1.11 已有节点报告，临时产物保留至 1.12 验收通过。
 
 Next
-- 研发1 | 下一节点 1.8 紧急求助与服务边界，顺序见正式实施计划。
+- 研发1 | 下一节点 1.12 阶段验收。按候选版本复跑各节点反例和跨端主链路，验收后统一清理。
 - 竞赛材料单独按 比赛相关/INDEX.md 推进。未授权提交、推送、合并或公网发布。
 
 Last Updated
+- 2026-12-17 Asia/Shanghai | 研发1.11 隐私与数据权限隔离，分支隔离验证通过。
 - 2026-12-15 Asia/Shanghai | 研发1.7 工单并发与部分失败，隔离验证通过。
 - 2026-12-13 Asia/Shanghai | 研发1.4 草稿来源与启用事务，分支模拟通过。
 - 2026-12-13 Asia/Shanghai | 将阶段报告留存、同版复跑和清理后核验经验写入现有协作规则及报告总目录。
@@ -1119,3 +1122,8 @@ Current State Update | 2026-12-12 | 工作树与竞赛交接
 - 基线 2240c8c 加本次修改。已服记录率按到期有效剂次及唯一有效打卡计算。患者近 7/30 天跨计划汇总，计划面板和 CSV 限所选计划。跳过、漏服、未记录和异常待核单列，按时率待定义时间窗。无迁移。
 - 旧版实测 14.29% 和 20.00% 两例修复后为 100.00% 和 33.33%。定向 33 项、全量 verify 316 项及覆盖率通过，零跳过。两套 MySQL 各 14 个窗口独立复算一致。药师构建和 Chromium 两轮各 8 组通过。浏览器回放合成接口响应，未测真实登录或临床效果。详见 reportdocs/stage-1.10.md。
 - 阶段 1 已完成 10/11 个业务节点，下一项 1.11 隐私与数据权限隔离。分支验证，未提交、集成或部署。服务已停，ad10 下五套隔离库约 937 MiB、构建及中间日志留待 1.12 统一清理。
+
+2026-12-17 | 研发1.11 · 隐私与数据权限隔离 E19
+- 9d4cbff 加工作区差异。JWT 用途及域、责任药师与医生可见范围、实时通知及补拉、逐次鉴权下载、解绑与离线打卡隔离。家属打卡及更正需原 careBindingId，三端同步升级，无迁移。
+- 两轮 Maven 各 337 项与覆盖率门禁通过，零跳过。两套隐私库并发终态一致。隔离 MinIO 旧签名停用后 403。三端 Web 构建、患者 32 项与 lint、Chromium 两轮 12 组、Android 两端编译及 4 项 JVM 测试通过。详见 reportdocs/stage-1.11.md。
+- 限合成数据及分支验证，未提交、集成或部署。未测真机、生产旧签名切换或多院环境。七套测试库及 17 个临时容器已停，p11 约 1302 MiB 留待 1.12 验收后清理。

@@ -33,16 +33,24 @@ public interface PrescriptionMapper {
                    pr.creator, pr.create_time, pr.updater, pr.update_time, pr.deleted, pr.tenant_id,
                    p.name AS patient_name, p.hospital_patient_id AS hospital_patient_id
             FROM prescription pr
-            INNER JOIN patient p ON p.id = pr.patient_id AND p.deleted = 0
+            INNER JOIN patient p ON p.id = pr.patient_id AND p.tenant_id = pr.tenant_id AND p.deleted = 0
             WHERE pr.tenant_id = #{tenantId} AND pr.id = #{id} AND pr.deleted = 0
-            LIMIT 1
             """;
 
-    @Select(PRESCRIPTION_DETAIL_SQL)
+    String PHARMACIST_PATIENT_SCOPE = """
+              AND (p.bound_by_pharmacist_id IS NULL OR p.bound_by_pharmacist_id = #{pharmacistProfileId})
+            """;
+
+    @Select(PRESCRIPTION_DETAIL_SQL + "LIMIT 1")
     Prescription selectByIdAndTenant(@Param("tenantId") Long tenantId, @Param("id") Long id);
 
-    @Select(PRESCRIPTION_DETAIL_SQL + "FOR UPDATE OF pr")
-    Prescription selectByIdAndTenantForReview(@Param("tenantId") Long tenantId, @Param("id") Long id);
+    @Select(PRESCRIPTION_DETAIL_SQL + PHARMACIST_PATIENT_SCOPE + "LIMIT 1")
+    Prescription selectForPharmacist(@Param("tenantId") Long tenantId, @Param("id") Long id,
+                                     @Param("pharmacistProfileId") Long pharmacistProfileId);
+
+    @Select(PRESCRIPTION_DETAIL_SQL + PHARMACIST_PATIENT_SCOPE + "LIMIT 1 FOR UPDATE")
+    Prescription selectForPharmacistReview(@Param("tenantId") Long tenantId, @Param("id") Long id,
+                                           @Param("pharmacistProfileId") Long pharmacistProfileId);
 
     @Select("""
             <script>
@@ -51,9 +59,10 @@ public interface PrescriptionMapper {
                    pr.creator, pr.create_time, pr.updater, pr.update_time, pr.deleted, pr.tenant_id,
                    p.name AS patient_name, p.hospital_patient_id AS hospital_patient_id
             FROM prescription pr
-            INNER JOIN patient p ON p.id = pr.patient_id AND p.deleted = 0
+            INNER JOIN patient p ON p.id = pr.patient_id AND p.tenant_id = pr.tenant_id AND p.deleted = 0
             WHERE pr.tenant_id = #{tenantId}
               AND pr.deleted = 0
+            """ + PHARMACIST_PATIENT_SCOPE + """
             <if test="status != null and status != ''">
               AND pr.status = #{status}
             </if>
@@ -70,6 +79,7 @@ public interface PrescriptionMapper {
             """)
     List<Prescription> searchForAdmin(
             @Param("tenantId") Long tenantId,
+            @Param("pharmacistProfileId") Long pharmacistProfileId,
             @Param("keyword") String keyword,
             @Param("status") String status,
             @Param("offset") int offset,
@@ -80,9 +90,10 @@ public interface PrescriptionMapper {
             <script>
             SELECT COUNT(1)
             FROM prescription pr
-            INNER JOIN patient p ON p.id = pr.patient_id AND p.deleted = 0
+            INNER JOIN patient p ON p.id = pr.patient_id AND p.tenant_id = pr.tenant_id AND p.deleted = 0
             WHERE pr.tenant_id = #{tenantId}
               AND pr.deleted = 0
+            """ + PHARMACIST_PATIENT_SCOPE + """
             <if test="status != null and status != ''">
               AND pr.status = #{status}
             </if>
@@ -95,7 +106,8 @@ public interface PrescriptionMapper {
             </if>
             </script>
             """)
-    long countForAdmin(@Param("tenantId") Long tenantId, @Param("keyword") String keyword, @Param("status") String status);
+    long countForAdmin(@Param("tenantId") Long tenantId, @Param("pharmacistProfileId") Long pharmacistProfileId,
+                       @Param("keyword") String keyword, @Param("status") String status);
 
     @Select("""
             <script>
@@ -104,7 +116,7 @@ public interface PrescriptionMapper {
                    pr.creator, pr.create_time, pr.updater, pr.update_time, pr.deleted, pr.tenant_id,
                    p.name AS patient_name, p.hospital_patient_id AS hospital_patient_id
             FROM prescription pr
-            INNER JOIN patient p ON p.id = pr.patient_id AND p.deleted = 0
+            INNER JOIN patient p ON p.id = pr.patient_id AND p.tenant_id = pr.tenant_id AND p.deleted = 0
             WHERE pr.tenant_id = #{tenantId}
               AND pr.patient_id = #{patientId}
               AND pr.deleted = 0

@@ -53,18 +53,25 @@ public class FamilyCareService extends Service {
 
     private void poll() {
         try {
-            if (sessionGeneration != PatientNativeSession.INSTANCE.generation) { stopSelf(); return; }
+            if (!isCurrentSession()) { stopSelf(); return; }
             JSONObject meResponse = PatientNativeSession.INSTANCE.request("GET", "/app-api/auth/me", null);
+            if (!isCurrentSession()) { stopSelf(); return; }
             JSONObject me = meResponse.optJSONObject("data");
             if (meResponse.optInt("code") == 401 || me == null || !me.optBoolean("bound") || !"FAMILY".equals(me.optString("accountType"))) {
                 clearNotifications(this);
-                PatientCarePlugin.publish("careChanged", new JSObject());
+                PatientCarePlugin.publishForSession("careChanged", new JSObject(), sessionGeneration);
                 stopSelf(); return;
             }
             long currentBinding = me.optLong("careBindingId");
-            if (bindingId != null && currentBinding != bindingId) { clearNotifications(this); cursor = -1; displayed.clear(); }
+            if (bindingId != null && currentBinding != bindingId) {
+                clearNotifications(this);
+                cursor = -1;
+                displayed.clear();
+                PatientCarePlugin.publishForSession("careChanged", new JSObject().put("bindingId", bindingId), sessionGeneration);
+            }
             bindingId = currentBinding;
             JSONObject windowResponse = PatientNativeSession.INSTANCE.request("GET", "/app-api/dose-tasks/reminder-window", null);
+            if (!isCurrentSession()) return;
             if (windowResponse.optInt("code") != 200 || windowResponse.optJSONObject("data") == null) return;
             Set<Long> due = pendingFamilyTasks(windowResponse.getJSONObject("data").optJSONArray("tasks"));
             NotificationManager manager = getSystemService(NotificationManager.class);
@@ -78,16 +85,20 @@ public class FamilyCareService extends Service {
             JSONArray items = inbox.optJSONArray("items");
             for (int i = 0; items != null && i < items.length(); i++) {
                 JSONObject event = items.getJSONObject(i);
-                if (sessionGeneration != PatientNativeSession.INSTANCE.generation || worker.isShutdown()) return;
+                if (!isCurrentSession()) return;
                 String type = event.optString("businessType");
                 long businessId = event.optLong("businessId");
                 if (type.equals("MEDICATION_FAMILY_REMINDER") && due.contains(businessId)) {
                     showReminder(event.optLong("notificationId"), businessId);
                 }
-                PatientCarePlugin.publish("notification", new JSObject(event.toString()));
+                PatientCarePlugin.publishForSession("notification", new JSObject(event.toString()), sessionGeneration);
             }
             cursor = inbox.optLong("cursor", cursor);
         } catch (Exception ignored) { /* Network recovery retries with the same cursor. */ }
+    }
+
+    private boolean isCurrentSession() {
+        return sessionGeneration == PatientNativeSession.INSTANCE.generation && !worker.isShutdown();
     }
 
     static Set<Long> pendingFamilyTasks(JSONArray tasks) {

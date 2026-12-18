@@ -22,7 +22,6 @@ import com.medicine.repository.identity.PharmacistProfileMapper;
 import com.medicine.service.auth.AppPatientService;
 import com.medicine.service.helporder.HelpOrderVoiceTranscriptionService;
 import com.medicine.service.notification.NotificationDispatchService;
-import com.medicine.service.storage.S3CompatibleObjectStorage;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
@@ -61,9 +60,6 @@ class AppHelpOrderServiceTest {
 
     @Mock
     private FileAssetMapper fileAssetMapper;
-
-    @Mock
-    private S3CompatibleObjectStorage objectStorage;
 
     @Mock
     private NotificationDispatchService notificationDispatchService;
@@ -330,17 +326,24 @@ class AppHelpOrderServiceTest {
         event.setOperatorType("DOCTOR");
         event.setOperatorId(11L);
         event.setContent("doctor final decision");
+        event.setAttachmentFileAssetId(10L);
         event.setMetadataJson("{\"decisionResult\":\"ADOPTED\"}");
 
         when(appPatientService.requireAccessContext("13800138000")).thenReturn(accessContext());
         when(helpOrderMapper.selectById(1L, order.getId())).thenReturn(order);
         when(helpOrderEventMapper.selectByHelpOrderId(1L, order.getId())).thenReturn(List.of(event));
+        FileAsset legacyFile = helpOrderImage(10L, 101L);
+        legacyFile.setPublicUrl("https://legacy.invalid/signed");
+        when(fileAssetMapper.selectByIdAndTenant(1L, 10L)).thenReturn(legacyFile);
 
         HelpOrderDTO result = appHelpOrderService.getDetail("13800138000", order.getId());
 
         assertThat(result.getEvents()).hasSize(1);
         assertThat(result.getEvents().get(0).getEventType()).isEqualTo("DOCTOR_DECISION");
         assertThat(result.getEvents().get(0).getDecisionResult()).isEqualTo("ADOPTED");
+        assertThat(result.getEvents().get(0).getAttachments()).singleElement().satisfies(attachment ->
+                assertThat(attachment.getDownloadUrl())
+                        .isEqualTo("/app-api/help-orders/902/events/801/legacy-attachment/download"));
     }
 
     private AppPatientService.AccessContext accessContext() {
@@ -351,6 +354,7 @@ class AppHelpOrderServiceTest {
 
         Patient patient = new Patient();
         patient.setId(201L);
+        patient.setTenantId(1L);
         patient.setBoundByPharmacistId(301L);
 
         return new AppPatientService.AccessContext(account, patient, "PATIENT");

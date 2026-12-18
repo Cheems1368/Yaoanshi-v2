@@ -26,21 +26,21 @@ public class AdminNotificationWebSocketAuthenticator {
         if (!StringUtils.hasText(token)) {
             return null;
         }
-        JwtClaims claims = jwtTokenService.parse(token.trim());
+        JwtClaims claims = jwtTokenService.parseAccessToken(token.trim());
         if (claims == null || !claims.isProfessional()) {
             return null;
         }
         if (professionalIdentityService.isPharmacist(claims)) {
             PharmacistProfile profile = professionalIdentityService.getOrCreatePharmacistProfile(claims);
-            return new SessionTarget("PHARMACIST", profile.getId());
+            return new SessionTarget(claims.getTenantId(), "PHARMACIST", profile.getId());
         }
         if (professionalIdentityService.isDoctor(claims)) {
             DoctorProfile profile = professionalIdentityService.getOrCreateDoctorProfile(claims);
-            return new SessionTarget("DOCTOR", profile.getId());
+            return new SessionTarget(claims.getTenantId(), "DOCTOR", profile.getId());
         }
         return null;
     }
 
-    public record SessionTarget(String targetType, Long targetId) {
+    public record SessionTarget(Long tenantId, String targetType, Long targetId) {
     }
 }

@@ -3,6 +3,7 @@ package com.medicine.api.dto.medication;
 public class CheckinSubmitRequest {
 
     private String clientRequestId;
+    private Long careBindingId;
     private Long expectedLastEffectiveCheckinId;
 
     private Long doseTaskId;
@@ -52,6 +53,8 @@ public class CheckinSubmitRequest {
     }
 
     public String getClientRequestId() { return clientRequestId; }
+    public Long getCareBindingId() { return careBindingId; }
+    public void setCareBindingId(Long value) { careBindingId = value; }
     public void setClientRequestId(String value) { clientRequestId = value; }
     public Long getExpectedLastEffectiveCheckinId() { return expectedLastEffectiveCheckinId; }
     public void setExpectedLastEffectiveCheckinId(Long value) { expectedLastEffectiveCheckinId = value; }

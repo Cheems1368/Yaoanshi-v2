@@ -1,10 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { applyCareAccount, authenticatedEntry, careState } from '@/app/careSession'
+import { applyCareAccount, authenticatedEntry, careState, invalidateCareAccount, refreshCareAccount } from '@/app/careSession'
 import { patientSession } from '@/app/session'
 import type { CurrentAccountDTO } from '@/modules/patient/api/mvp'
 
-const mocks = vi.hoisted(() => ({ clearProfile: vi.fn(), clearHealth: vi.fn() }))
-vi.mock('@/modules/patient/api/mvp', () => ({ appAuthService: {} }))
+const mocks = vi.hoisted(() => ({ clearProfile: vi.fn(), clearHealth: vi.fn(), account: vi.fn() }))
+vi.mock('@/modules/patient/api/mvp', () => ({ appAuthService: { getCurrentAccount: mocks.account } }))
 vi.mock('@/services/userDataService', () => ({ userDataService: { clearUserData: mocks.clearProfile } }))
 vi.mock('@/services/healthDataService', () => ({ healthDataService: { clearHealthData: mocks.clearHealth } }))
 
@@ -39,5 +39,20 @@ describe('family identity and patient context', () => {
     applyCareAccount(family(7))
     expect(careState.epoch).toBeGreaterThan(epoch)
     expect(mocks.clearProfile).toHaveBeenCalledTimes(2)
+  })
+
+  it('discards a late account response after the active binding is revoked', async () => {
+    patientSession.setAccessToken('test')
+    applyCareAccount(family(4))
+    let resolveOld!: (response: { data: CurrentAccountDTO }) => void
+    mocks.account.mockReturnValueOnce(new Promise(resolve => { resolveOld = resolve }))
+    const old = refreshCareAccount()
+    invalidateCareAccount()
+    mocks.account.mockResolvedValueOnce({ data: family(7) })
+    await refreshCareAccount()
+    resolveOld({ data: family(4) })
+    await expect(old).rejects.toThrow('照护关系已变化')
+    expect(careState.account?.careBindingId).toBe(7)
+    expect(patientSession.getCareBindingId()).toBe(7)
   })
 })

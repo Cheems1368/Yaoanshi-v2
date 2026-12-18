@@ -13,6 +13,17 @@ import java.util.List;
 @Mapper
 public interface HelpOrderMapper {
 
+    String PHARMACIST_VISIBLE = """
+            (ho.responsible_pharmacist_id = #{scopeId} OR (ho.responsible_pharmacist_id IS NULL AND (
+                ho.current_handler_id IS NULL OR (ho.current_handler_type = 'PHARMACIST' AND ho.current_handler_id = #{scopeId}))))
+            """;
+
+    String DOCTOR_VISIBLE = """
+            (ho.assigned_doctor_id = #{scopeId} OR (ho.assigned_doctor_id IS NULL
+                AND ho.status IN ('WAITING_DOCTOR', 'DOCTOR_IN_PROGRESS') AND (ho.current_handler_id IS NULL
+                    OR (ho.current_handler_type = 'DOCTOR' AND ho.current_handler_id = #{scopeId}))))
+            """;
+
     @Insert("""
             INSERT INTO help_order (
                 order_no, patient_id, submitted_by_type, submitted_by_id, category, title, description, status, priority,
@@ -45,7 +56,7 @@ public interface HelpOrderMapper {
                    ho.creator, ho.create_time, ho.updater, ho.update_time, ho.deleted, ho.tenant_id,
                    p.name AS patient_name
             FROM help_order ho
-            INNER JOIN patient p ON p.id = ho.patient_id AND p.deleted = 0
+            INNER JOIN patient p ON p.id = ho.patient_id AND p.tenant_id = ho.tenant_id AND p.deleted = 0
             WHERE ho.tenant_id = #{tenantId} AND ho.id = #{id} AND ho.deleted = 0
             LIMIT 1
             """)
@@ -62,7 +73,7 @@ public interface HelpOrderMapper {
                    ho.creator, ho.create_time, ho.updater, ho.update_time, ho.deleted, ho.tenant_id,
                    p.name AS patient_name
             FROM help_order ho
-            INNER JOIN patient p ON p.id = ho.patient_id AND p.deleted = 0
+            INNER JOIN patient p ON p.id = ho.patient_id AND p.tenant_id = ho.tenant_id AND p.deleted = 0
             WHERE ho.tenant_id = #{tenantId} AND ho.deleted = 0
             <if test="patientId != null">
               AND ho.patient_id = #{patientId}
@@ -120,7 +131,7 @@ public interface HelpOrderMapper {
                    ho.creator, ho.create_time, ho.updater, ho.update_time, ho.deleted, ho.tenant_id,
                    p.name AS patient_name
             FROM help_order ho
-            INNER JOIN patient p ON p.id = ho.patient_id AND p.deleted = 0
+            INNER JOIN patient p ON p.id = ho.patient_id AND p.tenant_id = ho.tenant_id AND p.deleted = 0
             WHERE ho.tenant_id = #{tenantId} AND ho.deleted = 0
             <if test="statuses != null and statuses.size > 0">
               AND ho.status IN
@@ -129,18 +140,12 @@ public interface HelpOrderMapper {
               </foreach>
             </if>
             <if test="scopeType == 'PHARMACIST'">
-              AND (
-                   ho.responsible_pharmacist_id = #{scopeId}
-                   OR (ho.current_handler_type = 'PHARMACIST' AND ho.current_handler_id = #{scopeId})
-                   OR (ho.responsible_pharmacist_id IS NULL AND ho.current_handler_id IS NULL)
-                   OR ho.status = 'SUBMITTED'
-              )
+              AND
+            """ + PHARMACIST_VISIBLE + """
             </if>
             <if test="scopeType == 'DOCTOR'">
-              AND (
-                   ho.assigned_doctor_id = #{scopeId}
-                   OR (ho.assigned_doctor_id IS NULL AND ho.status IN ('WAITING_DOCTOR', 'DOCTOR_IN_PROGRESS'))
-              )
+              AND
+            """ + DOCTOR_VISIBLE + """
             </if>
             ORDER BY
             <if test="scopeType == 'PHARMACIST'">
@@ -169,27 +174,22 @@ public interface HelpOrderMapper {
     @Select("""
             <script>
             SELECT COUNT(1)
-            FROM help_order
-            WHERE tenant_id = #{tenantId} AND deleted = 0
+            FROM help_order ho
+            INNER JOIN patient p ON p.id = ho.patient_id AND p.tenant_id = ho.tenant_id AND p.deleted = 0
+            WHERE ho.tenant_id = #{tenantId} AND ho.deleted = 0
             <if test="statuses != null and statuses.size > 0">
-              AND status IN
+              AND ho.status IN
               <foreach collection="statuses" item="status" open="(" separator="," close=")">
                 #{status}
               </foreach>
             </if>
             <if test="scopeType == 'PHARMACIST'">
-              AND (
-                   responsible_pharmacist_id = #{scopeId}
-                   OR (current_handler_type = 'PHARMACIST' AND current_handler_id = #{scopeId})
-                   OR (responsible_pharmacist_id IS NULL AND current_handler_id IS NULL)
-                   OR status = 'SUBMITTED'
-              )
+              AND
+            """ + PHARMACIST_VISIBLE + """
             </if>
             <if test="scopeType == 'DOCTOR'">
-              AND (
-                   assigned_doctor_id = #{scopeId}
-                   OR (assigned_doctor_id IS NULL AND status IN ('WAITING_DOCTOR', 'DOCTOR_IN_PROGRESS'))
-              )
+              AND
+            """ + DOCTOR_VISIBLE + """
             </if>
             </script>
             """)

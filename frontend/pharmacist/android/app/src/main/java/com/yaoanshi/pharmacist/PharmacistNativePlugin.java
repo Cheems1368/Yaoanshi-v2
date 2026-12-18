@@ -38,7 +38,8 @@ public class PharmacistNativePlugin extends Plugin {
             try {
                 String path = call.getString("path", "");
                 if (path.endsWith("/session/logout")) getContext().stopService(new Intent(getContext(), WorkOrderService.class));
-                JSONObject result = NativeSession.INSTANCE.request(call.getString("method", "GET"), path, call.getObject("body"));
+                boolean download = "blob".equals(call.getString("responseType"));
+                JSONObject result = NativeSession.INSTANCE.request(call.getString("method", "GET"), path, call.getObject("body"), download);
                 if (path.endsWith("/session/login") && result.optInt("code") == 200) {
                     ContextCompat.startForegroundService(getContext(), new Intent(getContext(), WorkOrderService.class));
                 }

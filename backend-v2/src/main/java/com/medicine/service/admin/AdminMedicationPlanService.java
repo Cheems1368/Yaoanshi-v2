@@ -88,10 +88,12 @@ public class AdminMedicationPlanService {
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public MedicationPlanDTO createPlan(JwtClaims claims, MedicationPlanDTO request) {
-        Long pharmacistId = professionalIdentityService.getOrCreatePharmacistProfile(claims).getId();
+        PharmacistProfile pharmacist = professionalIdentityService.getOrCreatePharmacistProfile(claims);
+        Long pharmacistId = pharmacist.getId();
         if (helpOrderMapper.lockPatient(tenant(claims), request.getPatientId()) == null) {
             throw new BusinessException(400, "患者不存在");
         }
+        patientService.requireAccessiblePatient(tenant(claims), request.getPatientId(), pharmacist);
         MedicationPlan latest = medicationPlanMapper.selectLatestByPatientId(tenant(claims), request.getPatientId());
         LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
         MedicationPlan plan = new MedicationPlan();
@@ -154,11 +156,13 @@ public class AdminMedicationPlanService {
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public MedicationPlanDTO activatePlan(JwtClaims claims, Long id, PlanActivationRequest request) {
-        Long pharmacistId = professionalIdentityService.getOrCreatePharmacistProfile(claims).getId();
+        PharmacistProfile pharmacist = professionalIdentityService.getOrCreatePharmacistProfile(claims);
+        Long pharmacistId = pharmacist.getId();
         MedicationPlan existing = requirePlan(claims, id);
         if (helpOrderMapper.lockPatient(tenant(claims), existing.getPatientId()) == null) {
             throw new BusinessException(400, "患者不存在");
         }
+        patientService.requireAccessiblePatient(tenant(claims), existing.getPatientId(), pharmacist);
         MedicationPlan plan = medicationPlanMapper.selectByIdForUpdate(tenant(claims), id);
         if (plan == null || !existing.getPatientId().equals(plan.getPatientId())) {
             throw new BusinessException(400, "计划已变化，请刷新");
@@ -173,8 +177,7 @@ public class AdminMedicationPlanService {
     }
 
     public AdminDdiScreenResult ddiCheckForPlan(JwtClaims claims, Long id) {
-        professionalIdentityService.getOrCreatePharmacistProfile(claims);
-        MedicationPlan plan = requirePlan(claims, id);
+        MedicationPlan plan = requireAccessiblePlan(claims, id);
         List<MedicationPlanItem> items = items(plan);
         if (!"ACTIVE".equals(plan.getStatus())) reports.validateSources(claims, plan, items, false);
         Long activeId = currentId(plan);
@@ -217,21 +220,18 @@ public class AdminMedicationPlanService {
     }
 
     public MedicationPlanDTO getPlan(JwtClaims claims, Long id) {
-        professionalIdentityService.getOrCreatePharmacistProfile(claims);
-        return toPlanDto(requirePlan(claims, id));
+        return toPlanDto(requireAccessiblePlan(claims, id));
     }
 
     public List<DoseTaskDTO> getPlanTasks(JwtClaims claims, Long id, String dateFrom, String dateTo) {
-        professionalIdentityService.getOrCreatePharmacistProfile(claims);
+        MedicationPlan plan = requireAccessiblePlan(claims, id);
         LocalDate from = StringUtils.hasText(dateFrom) ? LocalDate.parse(dateFrom) : LocalDate.now().minusDays(7);
         LocalDate to = StringUtils.hasText(dateTo) ? LocalDate.parse(dateTo) : LocalDate.now().plusDays(30);
-        return medicationDoseTaskMapper.selectByPlanIdAndDateRange(tenant(claims), id, from, to).stream().map(this::toDoseTaskDto).toList();
+        return medicationDoseTaskMapper.selectByPlanIdAndDateRange(tenant(claims), plan.getId(), from, to).stream().map(this::toDoseTaskDto).toList();
     }
 
     public String buildAdherenceReport(JwtClaims claims, Long id, String days, String dateFrom, String dateTo) {
-        PharmacistProfile pharmacist = professionalIdentityService.getOrCreatePharmacistProfile(claims);
-        MedicationPlan plan = requirePlan(claims, id);
-        patientService.requireAccessiblePatient(tenant(claims), plan.getPatientId(), pharmacist);
+        MedicationPlan plan = requireAccessiblePlan(claims, id);
         DoseAdherenceDTO summary = adherenceService.summarizePlan(tenant(claims), plan.getPatientId(), plan.getId(),
                 days, dateFrom, dateTo);
         return "planId,from,to,totalTasks,completedTasks,adherenceRate,missedTasks,skippedTasks,unrecordedTasks,reviewTasks,asOf\n"
@@ -373,6 +373,13 @@ public class AdminMedicationPlanService {
         if (plan == null) {
             throw new BusinessException(ErrorCode.MED_PLAN_NOT_FOUND.getCode(), ErrorCode.MED_PLAN_NOT_FOUND.getMessage());
         }
+        return plan;
+    }
+
+    private MedicationPlan requireAccessiblePlan(JwtClaims claims, Long id) {
+        PharmacistProfile pharmacist = professionalIdentityService.getOrCreatePharmacistProfile(claims);
+        MedicationPlan plan = requirePlan(claims, id);
+        patientService.requireAccessiblePatient(tenant(claims), plan.getPatientId(), pharmacist);
         return plan;
     }
 

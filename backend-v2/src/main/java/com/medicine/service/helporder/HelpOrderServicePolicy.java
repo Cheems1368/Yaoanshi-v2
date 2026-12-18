@@ -22,6 +22,25 @@ public final class HelpOrderServicePolicy {
 
     private HelpOrderServicePolicy() {}
 
+    public static boolean canViewAsPharmacist(HelpOrder order, Long pharmacistId) {
+        if (order.getResponsiblePharmacistId() != null) {
+            return pharmacistId.equals(order.getResponsiblePharmacistId());
+        }
+        return order.getCurrentHandlerId() == null
+                || ("PHARMACIST".equals(order.getCurrentHandlerType()) && pharmacistId.equals(order.getCurrentHandlerId()));
+    }
+
+    public static boolean canViewAsDoctor(HelpOrder order, Long doctorId) {
+        if (order.getAssignedDoctorId() != null) {
+            return doctorId.equals(order.getAssignedDoctorId());
+        }
+        if (!"WAITING_DOCTOR".equals(order.getStatus()) && !"DOCTOR_IN_PROGRESS".equals(order.getStatus())) {
+            return false;
+        }
+        return order.getCurrentHandlerId() == null
+                || ("DOCTOR".equals(order.getCurrentHandlerType()) && doctorId.equals(order.getCurrentHandlerId()));
+    }
+
     public record ServiceWindow(boolean open, String notice, String nextOpensAt, long untilChangeMillis) {}
 
     public static ServiceWindow serviceWindow(LocalDateTime utc) {

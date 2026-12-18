@@ -122,6 +122,7 @@ public class AppMedicationService {
     @Transactional
     public CheckinRecordDTO submitCheckin(String subject, CheckinSubmitRequest request) {
         AppPatientService.AccessContext context = appPatientService.requireAccessContext(subject);
+        checkCareBinding(context, request);
         MedicationCheckinRecord repeated = repeatedRequest(context, request, request.getDoseTaskId(), null, false);
         if (repeated != null) return toCheckinDto(repeated);
         MedicationDoseTask task = requireDoseTask(context.patient().getId(), request.getDoseTaskId());
@@ -160,6 +161,7 @@ public class AppMedicationService {
     @Transactional
     public CheckinRecordDTO correctCheckin(String subject, Long checkinId, CheckinCorrectRequest request) {
         AppPatientService.AccessContext context = appPatientService.requireAccessContext(subject);
+        checkCareBinding(context, request);
         MedicationCheckinRecord repeated = repeatedRequest(context, request, null, checkinId, false);
         if (repeated != null) return toCheckinDto(repeated);
         MedicationCheckinRecord original = medicationCheckinRecordMapper.selectById(DEFAULT_TENANT_ID, checkinId);
@@ -206,6 +208,14 @@ public class AppMedicationService {
         return toCheckinDto(correction);
     }
 
+
+    private void checkCareBinding(AppPatientService.AccessContext context, CheckinSubmitRequest request) {
+        Long current = context.binding() == null ? null : context.binding().getId();
+        if (("FAMILY".equals(context.operatorType()) && current == null)
+                || !Objects.equals(current, request.getCareBindingId())) {
+            throw new BusinessException(403, "PATIENT_ACCESS_REVOKED");
+        }
+    }
 
     private MedicationCheckinRecord repeatedRequest(AppPatientService.AccessContext context,
             CheckinSubmitRequest request, Long taskId, Long correctedRecordId, boolean currentRead) {

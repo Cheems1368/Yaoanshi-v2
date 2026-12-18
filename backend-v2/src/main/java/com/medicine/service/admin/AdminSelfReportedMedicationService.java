@@ -320,19 +320,9 @@ public class AdminSelfReportedMedicationService {
     }
 
     private void ensurePharmacistCanHandle(Long pharmacistId, HelpOrder order) {
-        if ("SUBMITTED".equals(order.getStatus())) {
-            return;
+        if (!com.medicine.service.helporder.HelpOrderServicePolicy.canViewAsPharmacist(order, pharmacistId)) {
+            throw new BusinessException(ErrorCode.HELP_ORDER_PERMISSION_DENIED.getCode(), ErrorCode.HELP_ORDER_PERMISSION_DENIED.getMessage());
         }
-        if ("PHARMACIST".equals(order.getCurrentHandlerType()) && pharmacistId.equals(order.getCurrentHandlerId())) {
-            return;
-        }
-        if (pharmacistId.equals(order.getResponsiblePharmacistId())) {
-            return;
-        }
-        if (order.getResponsiblePharmacistId() == null && order.getCurrentHandlerId() == null) {
-            return;
-        }
-        throw new BusinessException(ErrorCode.HELP_ORDER_PERMISSION_DENIED.getCode(), ErrorCode.HELP_ORDER_PERMISSION_DENIED.getMessage());
     }
 
     private void addWorkOrderEvent(Long tenantId, HelpOrder order, String eventType,

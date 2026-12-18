@@ -92,17 +92,17 @@
                     <div v-if="event.attachments?.length" class="event-attachments">
                       <template v-for="attachment in event.attachments" :key="attachment.fileAssetId">
                         <a
-                          v-if="attachment.attachmentType !== 'AUDIO'"
+                          v-if="attachment.attachmentType !== 'AUDIO' && attachmentMedia.get(attachment.downloadUrl)?.url"
                           class="event-attachment"
-                          :href="attachment.downloadUrl"
+                          :href="attachmentMedia.get(attachment.downloadUrl)?.url"
                           target="_blank"
                           rel="noreferrer"
                         >
-                          <img :src="attachment.downloadUrl" :alt="attachment.originalFilename" />
+                          <img :src="attachmentMedia.get(attachment.downloadUrl)?.url" :alt="attachment.originalFilename" />
                         </a>
-                        <div v-else class="voice-attachment">
+                        <div v-else-if="attachment.attachmentType === 'AUDIO'" class="voice-attachment">
                           <div class="voice-player-row">
-                            <audio :src="attachment.downloadUrl" controls preload="metadata" />
+                            <audio v-if="attachmentMedia.get(attachment.downloadUrl)?.url" :src="attachmentMedia.get(attachment.downloadUrl)?.url" controls preload="metadata" />
                             <span>{{ attachment.durationSeconds || 1 }}″</span>
                           </div>
                           <div v-if="attachment.voiceTranscript?.text" class="voice-transcript">
@@ -121,6 +121,7 @@
                             {{ transcribingIds.has(attachment.id) ? '转写中...' : transcriptActionText(attachment.voiceTranscript?.status) }}
                           </button>
                         </div>
+                        <span v-if="attachmentMedia.get(attachment.downloadUrl)?.failed">附件暂不可用</span>
                       </template>
                     </div>
                   </div>
@@ -234,7 +235,7 @@ import {
   onIonViewDidLeave,
   onIonViewWillEnter
 } from '@ionic/vue'
-import { computed, ref } from 'vue'
+import { computed, onBeforeUnmount, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import {
   helpOrderService,
@@ -246,8 +247,8 @@ import { cancelVoiceRecording, startVoiceRecording, stopVoiceRecording } from '@
 import { uploadHelpOrderVoice } from '@/modules/patient/composables/useHelpOrderVoiceUpload'
 import OfflineEmergencyNotice from '@/modules/patient/components/OfflineEmergencyNotice.vue'
 import { formatHelpOrderTime } from '@/modules/patient/utils/helpOrderTime'
-import { patientSession } from '@/app/session'
-import { APP_NOTIFICATION_EVENT, createAppNotificationClient } from '@/utils/appNotifications'
+import { useAttachmentMedia } from '@/modules/patient/composables/useAttachmentMedia'
+import { APP_NOTIFICATION_EVENT } from '@/utils/appNotifications'
 
 const route = useRoute()
 const order = ref<HelpOrderDTO | null>(null)
@@ -265,10 +266,13 @@ const galleryInput = ref<HTMLInputElement | null>(null)
 const selectedImages = ref<SelectedImage[]>([])
 
 let pollTimer: number | null = null
-let notificationClient: ReturnType<typeof createAppNotificationClient> | null = null
+const viewActive = ref(false)
+let detailVersion = 0
 
 const orderId = computed(() => Number(route.params.id))
 const events = computed(() => order.value?.events ?? [])
+const attachmentMedia = useAttachmentMedia(() => viewActive.value && order.value?.id === orderId.value
+  ? events.value.flatMap(event => event.attachments || []) : [])
 const isReadOnly = computed(() => order.value?.requiresOfflineEmergency || ['CLOSED', 'REJECTED'].includes(order.value?.status || ''))
 const canReply = computed(() => (Boolean(replyContent.value.trim()) || selectedImages.value.length > 0) && !isReadOnly.value)
 const emergencyRecordDescription = computed(() => events.value.some(event => event.eventType === 'EMERGENCY_ARCHIVED')
@@ -290,20 +294,22 @@ const showMessage = (message: string) => {
 }
 
 const loadDetail = async (silent = false) => {
+  const version = ++detailVersion
+  const id = orderId.value
+  const current = () => viewActive.value && version === detailVersion && orderId.value === id
   if (!silent) {
     loading.value = true
   }
   try {
-    const response = await helpOrderService.getHelpOrderDetail(orderId.value)
-    order.value = response.data ?? null
-    connectRealtime()
+    const response = await helpOrderService.getHelpOrderDetail(id)
+    if (current()) order.value = response.data ?? null
   } catch (error: any) {
-    if (!silent) {
+    if (!silent && current()) {
       order.value = null
       showMessage(error?.message || '工单详情加载失败')
     }
   } finally {
-    if (!silent) {
+    if (!silent && current()) {
       loading.value = false
     }
   }
@@ -482,19 +488,6 @@ const stopPolling = () => {
   }
 }
 
-const connectRealtime = () => {
-  if (notificationClient) {
-    return
-  }
-  notificationClient = createAppNotificationClient(() => patientSession.getAccessToken())
-  void notificationClient.connect()
-}
-
-const disconnectRealtime = () => {
-  notificationClient?.disconnect()
-  notificationClient = null
-}
-
 const handleRealtimeEvent = (event: Event) => {
   const detail = (event as CustomEvent).detail as { businessId?: number | string } | undefined
   if (!detail) {
@@ -615,18 +608,25 @@ const eventActor = (event: HelpOrderEventDTO) => {
 }
 
 onIonViewWillEnter(async () => {
+  viewActive.value = true
   justSubmittedEmergency.value = window.history.state?.emergencyHelpRecord === true
   window.addEventListener(APP_NOTIFICATION_EVENT, handleRealtimeEvent as EventListener)
   await loadDetail()
-  startPolling()
+  if (viewActive.value) startPolling()
 })
 
-onIonViewDidLeave(() => {
+const leave = () => {
+  viewActive.value = false
+  detailVersion++
+  order.value = null
+  replyContent.value = ''
   window.removeEventListener(APP_NOTIFICATION_EVENT, handleRealtimeEvent as EventListener)
   stopPolling()
-  disconnectRealtime()
+  cancelVoice()
   clearImages()
-})
+}
+onIonViewDidLeave(leave)
+onBeforeUnmount(leave)
 </script>
 
 <style scoped>

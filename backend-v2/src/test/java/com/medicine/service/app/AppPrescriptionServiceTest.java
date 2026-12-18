@@ -17,6 +17,8 @@ import com.medicine.repository.prescription.PrescriptionItemMapper;
 import com.medicine.repository.prescription.PrescriptionMapper;
 import com.medicine.repository.prescription.PrescriptionOcrRecordMapper;
 import com.medicine.service.ocr.OcrService;
+import com.medicine.service.auth.AppPatientService.AccessContext;
+import com.medicine.service.storage.AttachmentUploadKey;
 import com.medicine.service.storage.S3CompatibleObjectStorage;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -33,6 +35,8 @@ import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.when;
 import static org.mockito.Mockito.verify;
@@ -84,9 +88,12 @@ class AppPrescriptionServiceTest {
         account.setId(101L);
         Patient patient = new Patient();
         patient.setId(201L);
+        patient.setTenantId(1L);
+        var context = new AccessContext(account, patient, "PATIENT");
+        String objectKey = AttachmentUploadKey.create(context, "PRESCRIPTION", ".png");
         when(appPatientService.requireAccessContext("13800138000"))
-                .thenReturn(new com.medicine.service.auth.AppPatientService.AccessContext(account, patient, "PATIENT"));
-        when(objectStorage.readObjectBytes("prescriptions/local.png")).thenReturn(new byte[]{1});
+                .thenReturn(context);
+        when(objectStorage.readAttachmentBytes(eq(objectKey), anyInt())).thenReturn(new byte[]{1});
         doAnswer(invocation -> { ((FileAsset) invocation.getArgument(0)).setId(301L); return 1; })
                 .when(fileAssetMapper).insert(any(FileAsset.class));
         doAnswer(invocation -> { ((Prescription) invocation.getArgument(0)).setId(401L); return 1; })
@@ -100,7 +107,7 @@ class AppPrescriptionServiceTest {
                         List.of(OcrService.PARTIAL_RECOGNITION))
                 : OcrService.OcrResult.reviewRequired("二甲双胍片 0.5g/片", "OCR_MEDICATION_LOW_CONFIDENCE"));
         PrescriptionUploadRequest request = new PrescriptionUploadRequest();
-        request.setObjectKey("prescriptions/local.png");
+        request.setObjectKey(objectKey);
         request.setOriginalFilename("local.png");
         request.setContentType("image/png");
         request.setSizeBytes(1L);
@@ -146,16 +153,17 @@ class AppPrescriptionServiceTest {
         account.setMobile("13800138000");
         Patient patient = new Patient();
         patient.setId(201L);
+        patient.setTenantId(1L);
         patient.setName("Test Patient");
         patient.setHospitalPatientId("HZY-1001");
         PrescriptionOcrRecord latestOcrRecord = new PrescriptionOcrRecord();
         latestOcrRecord.setStatus("LOW_CONFIDENCE");
         latestOcrRecord.setConfidence(java.math.BigDecimal.ZERO);
 
-        when(appPatientService.requireAccessContext("13800138000"))
-                .thenReturn(new com.medicine.service.auth.AppPatientService.AccessContext(account, patient, "PATIENT"));
-        when(objectStorage.createPresignedDownloadUrl("prescriptions/mock.jpg")).thenReturn("download-url");
-        when(objectStorage.readObjectBytes("prescriptions/mock.jpg")).thenReturn("image-bytes".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        var context = new AccessContext(account, patient, "PATIENT");
+        String objectKey = AttachmentUploadKey.create(context, "PRESCRIPTION", ".jpg");
+        when(appPatientService.requireAccessContext("13800138000")).thenReturn(context);
+        when(objectStorage.readAttachmentBytes(eq(objectKey), anyInt())).thenReturn(new byte[]{1});
         when(ocrService.performOcr(any(byte[].class), any())).thenReturn(OcrService.OcrResult.failure(""));
 
         doAnswer(invocation -> {
@@ -182,7 +190,7 @@ class AppPrescriptionServiceTest {
         when(prescriptionItemMapper.selectByPrescriptionId(1L, 401L)).thenReturn(java.util.List.of());
 
         PrescriptionUploadRequest request = new PrescriptionUploadRequest();
-        request.setObjectKey("prescriptions/mock.jpg");
+        request.setObjectKey(objectKey);
         request.setOriginalFilename("mock.jpg");
         request.setContentType("image/jpeg");
         request.setSizeBytes(2048L);
@@ -191,8 +199,12 @@ class AppPrescriptionServiceTest {
 
         assertThat(dto.getId()).isEqualTo(401L);
         assertThat(dto.getStatus()).isEqualTo("UPLOADED");
-        assertThat(dto.getAttachments()).hasSize(1);
+        assertThat(dto.getAttachments()).singleElement().satisfies(attachment -> {
+            assertThat(attachment.getObjectKey()).isNull();
+            assertThat(attachment.getDownloadUrl()).isEqualTo("/app-api/prescriptions/401/attachments/501/download");
+        });
         assertThat(dto.getOcrStatus()).isEqualTo("LOW_CONFIDENCE");
+        verify(objectStorage).requireUploadedSize(objectKey, 2048L);
     }
 
     @Test
@@ -202,6 +214,7 @@ class AppPrescriptionServiceTest {
         account.setMobile("13800138000");
         Patient patient = new Patient();
         patient.setId(201L);
+        patient.setTenantId(1L);
         patient.setName("Test Patient");
         patient.setHospitalPatientId("HZY-1001");
 

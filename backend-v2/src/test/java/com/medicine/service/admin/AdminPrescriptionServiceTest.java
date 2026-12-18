@@ -27,7 +27,6 @@ import com.medicine.repository.prescription.PrescriptionOcrRecordMapper;
 import com.medicine.service.app.AppDdiScreeningService;
 import com.medicine.service.auth.JwtClaims;
 import com.medicine.service.auth.ProfessionalIdentityService;
-import com.medicine.service.storage.S3CompatibleObjectStorage;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -84,9 +83,6 @@ class AdminPrescriptionServiceTest {
     @Mock
     private AppDdiScreeningService appDdiScreeningService;
 
-    @Mock
-    private S3CompatibleObjectStorage objectStorage;
-
     @Spy
     private ObjectMapper objectMapper = new ObjectMapper();
 
@@ -97,8 +93,8 @@ class AdminPrescriptionServiceTest {
     void shouldReturnPagedPrescriptionList() {
         JwtClaims claims = claims();
         when(professionalIdentityService.getOrCreatePharmacistProfile(claims)).thenReturn(profile());
-        when(prescriptionMapper.searchForAdmin(1L, null, null, 0, 10)).thenReturn(List.of(prescription()));
-        when(prescriptionMapper.countForAdmin(1L, null, null)).thenReturn(1L);
+        when(prescriptionMapper.searchForAdmin(1L, 9001L, null, null, 0, 10)).thenReturn(List.of(prescription()));
+        when(prescriptionMapper.countForAdmin(1L, 9001L, null, null)).thenReturn(1L);
         when(prescriptionOcrRecordMapper.selectLatestByPrescriptionId(1L, 401L)).thenReturn(ocrRecord("LOW_CONFIDENCE"));
 
         PageResult<PrescriptionDTO> page = adminPrescriptionService.getPrescriptions(claims, null, null, 1, 10);
@@ -143,7 +139,7 @@ class AdminPrescriptionServiceTest {
         JwtClaims claims = claims();
         Prescription prescription = prescription();
         when(professionalIdentityService.getOrCreatePharmacistProfile(claims)).thenReturn(profile());
-        when(prescriptionMapper.selectByIdAndTenantForReview(1L, 401L)).thenReturn(prescription);
+        when(prescriptionMapper.selectForPharmacistReview(1L, 401L, 9001L)).thenReturn(prescription);
         when(ddiRuleMapper.selectActiveRules(1L)).thenReturn(List.of(highRiskRule()));
         when(ddiScreeningLogMapper.selectByPrescriptionId(1L, 401L)).thenReturn(List.of());
 
@@ -163,7 +159,7 @@ class AdminPrescriptionServiceTest {
         confirmedLog.setMatchedRuleId(601L);
         confirmedLog.setConfirmStatus("CONFIRMED_CONTINUE");
         when(professionalIdentityService.getOrCreatePharmacistProfile(claims)).thenReturn(profile());
-        when(prescriptionMapper.selectByIdAndTenantForReview(1L, 401L)).thenReturn(prescription);
+        when(prescriptionMapper.selectForPharmacistReview(1L, 401L, 9001L)).thenReturn(prescription);
         when(ddiRuleMapper.selectActiveRules(1L)).thenReturn(List.of(highRiskRule()));
         when(ddiScreeningLogMapper.selectByPrescriptionId(1L, 401L)).thenReturn(List.of(confirmedLog));
         when(prescriptionOcrRecordMapper.selectLatestByPrescriptionId(1L, 401L)).thenReturn(ocrRecord("LOW_CONFIDENCE"));
@@ -215,7 +211,7 @@ class AdminPrescriptionServiceTest {
         Prescription prescription = prescription();
         DdiRule rule = highRiskRule();
         when(professionalIdentityService.getOrCreatePharmacistProfile(claims)).thenReturn(profile());
-        when(prescriptionMapper.selectByIdAndTenantForReview(1L, 401L)).thenReturn(prescription);
+        when(prescriptionMapper.selectForPharmacistReview(1L, 401L, 9001L)).thenReturn(prescription);
         when(ddiRuleMapper.selectActiveRules(1L)).thenReturn(List.of(rule));
         when(ddiScreeningLogMapper.selectByPrescriptionId(1L, 401L)).thenReturn(List.of());
 
@@ -252,7 +248,7 @@ class AdminPrescriptionServiceTest {
         log.setPatientSummary("Snapshot summary");
         log.setConfirmStatus("PENDING_CONFIRM");
         when(professionalIdentityService.getOrCreatePharmacistProfile(claims)).thenReturn(profile());
-        when(prescriptionMapper.selectByIdAndTenant(1L, 401L)).thenReturn(prescription);
+        when(prescriptionMapper.selectForPharmacist(1L, 401L, 9001L)).thenReturn(prescription);
         when(prescriptionOcrRecordMapper.selectLatestByPrescriptionId(1L, 401L)).thenReturn(ocrRecord("LOW_CONFIDENCE"));
         when(prescriptionAttachmentMapper.selectByPrescriptionId(1L, 401L)).thenReturn(List.of());
         when(prescriptionItemMapper.selectByPrescriptionId(1L, 401L)).thenReturn(List.of());
@@ -277,7 +273,7 @@ class AdminPrescriptionServiceTest {
         legacyLog.setSeverity("HIGH");
         legacyLog.setConfirmStatus("PENDING_CONFIRM");
         when(professionalIdentityService.getOrCreatePharmacistProfile(claims)).thenReturn(profile());
-        when(prescriptionMapper.selectByIdAndTenant(1L, 401L)).thenReturn(prescription);
+        when(prescriptionMapper.selectForPharmacist(1L, 401L, 9001L)).thenReturn(prescription);
         when(prescriptionOcrRecordMapper.selectLatestByPrescriptionId(1L, 401L)).thenReturn(ocrRecord("LOW_CONFIDENCE"));
         when(prescriptionAttachmentMapper.selectByPrescriptionId(1L, 401L)).thenReturn(List.of());
         when(prescriptionItemMapper.selectByPrescriptionId(1L, 401L)).thenReturn(List.of());
@@ -298,57 +294,49 @@ class AdminPrescriptionServiceTest {
     }
 
     @Test
-    void shouldRefreshExpiredOriginalImageUrlForPrescriptionDetail() {
+    void shouldReturnControlledOriginalImageUrlForPrescriptionDetail() {
         JwtClaims claims = claims();
         FileAsset asset = fileAsset();
         when(professionalIdentityService.getOrCreatePharmacistProfile(claims)).thenReturn(profile());
-        when(prescriptionMapper.selectByIdAndTenant(1L, 401L)).thenReturn(prescription());
+        when(prescriptionMapper.selectForPharmacist(1L, 401L, 9001L)).thenReturn(prescription());
         when(prescriptionAttachmentMapper.selectByPrescriptionId(1L, 401L)).thenReturn(List.of(attachment()));
         when(fileAssetMapper.selectByIdAndTenant(1L, 301L)).thenReturn(asset);
-        when(objectStorage.createPresignedDownloadUrl(asset.getObjectKey())).thenReturn("fresh-signed-url");
 
         PrescriptionDTO result = adminPrescriptionService.getPrescriptionDetail(claims, 401L);
 
         assertThat(result.getAttachments()).singleElement().satisfies(file -> {
-            assertThat(file.getObjectKey()).isEqualTo(asset.getObjectKey());
-            assertThat(file.getDownloadUrl()).isEqualTo("fresh-signed-url");
+            assertThat(file.getObjectKey()).isNull();
+            assertThat(file.getDownloadUrl()).isEqualTo("/admin-api/prescriptions/401/attachments/501/download");
         });
     }
 
     @Test
-    void shouldKeepPrescriptionDetailAvailableAndRetryUnavailableOriginalImageUrl() {
+    void shouldKeepPrescriptionDetailAvailableWhenOriginalImageHasNoStorageKey() {
         JwtClaims claims = claims();
         FileAsset asset = fileAsset();
+        asset.setObjectKey(null);
         when(professionalIdentityService.getOrCreatePharmacistProfile(claims)).thenReturn(profile());
-        when(prescriptionMapper.selectByIdAndTenant(1L, 401L)).thenReturn(prescription());
+        when(prescriptionMapper.selectForPharmacist(1L, 401L, 9001L)).thenReturn(prescription());
         when(prescriptionAttachmentMapper.selectByPrescriptionId(1L, 401L)).thenReturn(List.of(attachment()));
         when(fileAssetMapper.selectByIdAndTenant(1L, 301L)).thenReturn(asset);
-        when(objectStorage.createPresignedDownloadUrl(asset.getObjectKey()))
-                .thenThrow(new IllegalStateException("Storage signing unavailable"))
-                .thenReturn("restored-signed-url");
 
         PrescriptionDTO unavailable = adminPrescriptionService.getPrescriptionDetail(claims, 401L);
-        PrescriptionDTO retried = adminPrescriptionService.getPrescriptionDetail(claims, 401L);
 
         assertThat(unavailable.getAttachments()).singleElement().satisfies(file -> {
             assertThat(file.getOriginalFilename()).isEqualTo(asset.getOriginalFilename());
             assertThat(file.getDownloadUrl()).isNull();
         });
-        assertThat(retried.getAttachments()).extracting(PrescriptionDTO.AttachmentDTO::getDownloadUrl)
-                .containsExactly("restored-signed-url");
     }
 
     @Test
-    void shouldRejectPrescriptionWhenOriginalImageSigningFails() {
+    void shouldKeepControlledOriginalImageLinkWhenRejectingPrescription() {
         JwtClaims claims = claims();
         FileAsset asset = fileAsset();
         when(professionalIdentityService.getOrCreatePharmacistProfile(claims)).thenReturn(profile());
-        when(prescriptionMapper.selectByIdAndTenantForReview(1L, 401L)).thenReturn(prescription());
+        when(prescriptionMapper.selectForPharmacistReview(1L, 401L, 9001L)).thenReturn(prescription());
         when(prescriptionOcrRecordMapper.selectLatestByPrescriptionId(1L, 401L)).thenReturn(ocrRecord("LOW_CONFIDENCE"));
         when(prescriptionAttachmentMapper.selectByPrescriptionId(1L, 401L)).thenReturn(List.of(attachment()));
         when(fileAssetMapper.selectByIdAndTenant(1L, 301L)).thenReturn(asset);
-        when(objectStorage.createPresignedDownloadUrl(asset.getObjectKey()))
-                .thenThrow(new IllegalStateException("Storage signing unavailable"));
         when(prescriptionItemMapper.selectByPrescriptionId(1L, 401L)).thenReturn(List.of());
         when(ddiScreeningLogMapper.selectByPrescriptionId(1L, 401L)).thenReturn(List.of());
 
@@ -358,21 +346,21 @@ class AdminPrescriptionServiceTest {
 
         assertThat(dto.getStatus()).isEqualTo("REJECTED");
         assertThat(dto.getRejectReason()).isEqualTo("图片不清晰");
-        assertThat(dto.getAttachments()).singleElement().satisfies(file -> assertThat(file.getDownloadUrl()).isNull());
+        assertThat(dto.getAttachments()).extracting(PrescriptionDTO.AttachmentDTO::getDownloadUrl)
+                .containsExactly("/admin-api/prescriptions/401/attachments/501/download");
         verify(prescriptionMapper).updateReviewResult(any(Prescription.class));
     }
 
     @Test
-    void shouldNotSignOriginalImageMissingFromPrescriptionTenant() {
+    void shouldNotLinkOriginalImageMissingFromPrescriptionTenant() {
         JwtClaims claims = claims();
         when(professionalIdentityService.getOrCreatePharmacistProfile(claims)).thenReturn(profile());
-        when(prescriptionMapper.selectByIdAndTenant(1L, 401L)).thenReturn(prescription());
+        when(prescriptionMapper.selectForPharmacist(1L, 401L, 9001L)).thenReturn(prescription());
         when(prescriptionAttachmentMapper.selectByPrescriptionId(1L, 401L)).thenReturn(List.of(attachment()));
 
         PrescriptionDTO result = adminPrescriptionService.getPrescriptionDetail(claims, 401L);
 
         verify(fileAssetMapper).selectByIdAndTenant(1L, 301L);
-        verifyNoInteractions(objectStorage);
         assertThat(result.getAttachments()).singleElement().satisfies(file -> assertThat(file.getDownloadUrl()).isNull());
     }
 

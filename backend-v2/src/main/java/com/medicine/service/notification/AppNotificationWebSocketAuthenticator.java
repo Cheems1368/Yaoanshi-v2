@@ -24,18 +24,18 @@ public class AppNotificationWebSocketAuthenticator {
         if (!StringUtils.hasText(token)) {
             return null;
         }
-        JwtClaims claims = jwtTokenService.parse(token.trim());
-        if (claims == null || claims.isProfessional()) {
+        JwtClaims claims = jwtTokenService.parseAccessToken(token.trim());
+        if (claims == null || !claims.isApp()) {
             return null;
         }
         try {
             var account = appPatientService.requireAppAccount(claims.getSubject());
-            return new SessionTarget("APP_ACCOUNT", account.getId());
+            return new SessionTarget(account.getTenantId(), "APP_ACCOUNT", account.getId());
         } catch (com.medicine.common.exception.BusinessException ex) {
             return null;
         }
     }
 
-    public record SessionTarget(String targetType, Long targetId) {
+    public record SessionTarget(Long tenantId, String targetType, Long targetId) {
     }
 }

@@ -41,8 +41,13 @@ service.interceptors.request.use(
 )
 
 service.interceptors.response.use(
-  (response) => {
-    const payload = response.data || {}
+  async (response) => {
+    if (response.config.responseType === 'blob' && response.data instanceof Blob && !response.data.type.includes('json')) {
+      return response.data
+    }
+    const payload = response.data instanceof Blob
+      ? await response.data.text().then(JSON.parse).catch(() => ({}))
+      : response.data || {}
     const code = payload.code
     const message = extractMessage(payload)
 

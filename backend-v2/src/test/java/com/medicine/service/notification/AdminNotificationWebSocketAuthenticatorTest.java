@@ -39,13 +39,14 @@ class AdminNotificationWebSocketAuthenticatorTest {
         PharmacistProfile profile = new PharmacistProfile();
         profile.setId(11L);
 
-        when(jwtTokenService.parse("good-token")).thenReturn(claims);
+        when(jwtTokenService.parseAccessToken("good-token")).thenReturn(claims);
         when(professionalIdentityService.isPharmacist(claims)).thenReturn(true);
         when(professionalIdentityService.getOrCreatePharmacistProfile(claims)).thenReturn(profile);
 
         AdminNotificationWebSocketAuthenticator.SessionTarget target = authenticator.authenticate("good-token");
 
         assertThat(target).isNotNull();
+        assertThat(target.tenantId()).isEqualTo(1L);
         assertThat(target.targetType()).isEqualTo("PHARMACIST");
         assertThat(target.targetId()).isEqualTo(11L);
     }
@@ -56,7 +57,7 @@ class AdminNotificationWebSocketAuthenticatorTest {
         DoctorProfile profile = new DoctorProfile();
         profile.setId(22L);
 
-        when(jwtTokenService.parse("doctor-token")).thenReturn(claims);
+        when(jwtTokenService.parseAccessToken("doctor-token")).thenReturn(claims);
         when(professionalIdentityService.isPharmacist(claims)).thenReturn(false);
         when(professionalIdentityService.isDoctor(claims)).thenReturn(true);
         when(professionalIdentityService.getOrCreateDoctorProfile(claims)).thenReturn(profile);
@@ -64,6 +65,7 @@ class AdminNotificationWebSocketAuthenticatorTest {
         AdminNotificationWebSocketAuthenticator.SessionTarget target = authenticator.authenticate("doctor-token");
 
         assertThat(target).isNotNull();
+        assertThat(target.tenantId()).isEqualTo(1L);
         assertThat(target.targetType()).isEqualTo("DOCTOR");
         assertThat(target.targetId()).isEqualTo(22L);
     }

@@ -128,9 +128,11 @@ public interface PatientFamilyBindingMapper {
     List<PatientFamilyBinding> selectActiveForCare(@Param("tenantId") Long tenantId, @Param("accountId") Long accountId);
 
     @Select("""
-            SELECT app_account_id FROM patient WHERE tenant_id = #{tenantId} AND id = #{patientId} AND deleted = 0 AND app_account_id IS NOT NULL
+            SELECT p.app_account_id FROM patient p JOIN app_account a ON a.tenant_id = p.tenant_id AND a.id = p.app_account_id
+            WHERE p.tenant_id = #{tenantId} AND p.id = #{patientId} AND p.deleted = 0 AND a.status = 'ACTIVE' AND a.deleted = 0
             UNION
             SELECT b.family_account_id FROM patient_family_binding b JOIN app_account a ON a.tenant_id = b.tenant_id AND a.id = b.family_account_id
+            JOIN patient p ON p.tenant_id = b.tenant_id AND p.id = b.patient_id AND p.deleted = 0
             WHERE b.tenant_id = #{tenantId} AND b.patient_id = #{patientId} AND b.status = 'ACTIVE' AND b.deleted = 0
               AND a.status = 'ACTIVE' AND a.deleted = 0
             """)

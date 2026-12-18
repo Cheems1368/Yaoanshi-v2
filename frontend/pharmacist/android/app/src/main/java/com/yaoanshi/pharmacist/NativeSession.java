@@ -19,6 +19,8 @@ final class NativeSession {
     static final NativeSession INSTANCE = new NativeSession();
     static final String ORIGIN = "http://127.0.0.1:3003";
     private static final String AUTH = "/admin-api/system/auth/session/";
+    private static final String ATTACHMENT = "/admin-api/(?:prescriptions/[0-9]+/attachments/[0-9]+|help-orders/[0-9]+/events/[0-9]+/(?:attachments/[0-9]+|legacy-attachment))/download";
+    private static final int MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024;
     private final List<Cookie> cookies = new ArrayList<>();
     final OkHttpClient client = new OkHttpClient.Builder()
             .connectTimeout(5, TimeUnit.SECONDS).readTimeout(10, TimeUnit.SECONDS)
@@ -45,8 +47,15 @@ final class NativeSession {
     volatile long generation;
 
     synchronized JSONObject request(String method, String path, JSONObject body) throws Exception {
+        return request(method, path, body, false);
+    }
+
+    synchronized JSONObject request(String method, String path, JSONObject body, boolean download) throws Exception {
         if (!path.startsWith("/admin-api/") || path.contains("..") || path.contains("\\") || path.contains("#")) {
             throw new IllegalArgumentException("不支持的请求地址");
+        }
+        if (download && (!method.equals("GET") || !path.matches(ATTACHMENT))) {
+            throw new IllegalArgumentException("不支持的附件地址");
         }
         String endpoint = path.split("\\?", 2)[0];
         if (endpoint.equals(AUTH + "login")) {
@@ -64,11 +73,11 @@ final class NativeSession {
             return refresh();
         }
         if (!active) return failure(401, "请先登录");
-        JSONObject result = raw(method, path, body, true);
+        JSONObject result = raw(method, path, body, true, download);
         if (result.optInt("code") == 401) {
             JSONObject refreshed = refresh();
             if (refreshed.optInt("code") != 200) return refreshed;
-            result = raw(method, path, body, true);
+            result = raw(method, path, body, true, download);
         }
         return result;
     }
@@ -91,17 +100,30 @@ final class NativeSession {
     }
 
     private JSONObject raw(String method, String path, JSONObject body, boolean bearer) throws Exception {
+        return raw(method, path, body, bearer, false);
+    }
+
+    private JSONObject raw(String method, String path, JSONObject body, boolean bearer, boolean download) throws Exception {
         Request.Builder request = new Request.Builder().url(ORIGIN + path).header("tenant-id", "1");
         if (bearer) request.header("Authorization", "Bearer " + accessToken);
         if (path.startsWith(AUTH)) request.header("X-Auth-Refresh", "1");
+        if (download) request.header("Cache-Control", "no-store");
         if (method.equals("GET")) request.get();
         else request.method(method, RequestBody.create(body == null ? "{}" : body.toString(), MediaType.get("application/json; charset=utf-8")));
         try (Response response = client.newCall(request.build()).execute()) {
             if (response.body() == null) throw new IOException("服务器响应为空");
+            if (response.code() == 401) return failure(401, "登录已过期");
+            MediaType type = response.body().contentType();
+            if (download && response.code() == 200 && type != null && !type.subtype().contains("json")) {
+                var input = response.body().source();
+                if (input.request(MAX_ATTACHMENT_BYTES + 1L)) throw new IOException("附件过大");
+                JSONObject data = new JSONObject().put("contentType", type.toString())
+                        .put("base64", android.util.Base64.encodeToString(input.readByteArray(), android.util.Base64.NO_WRAP));
+                return new JSONObject().put("code", 200).put("data", data);
+            }
             JSONObject result;
             try { result = new JSONObject(response.body().string()); }
             catch (Exception ex) { throw new IOException("暂时无法连接服务，请检查 USB 连接"); }
-            if (response.code() == 401) return failure(401, "登录已过期");
             return result;
         }
     }

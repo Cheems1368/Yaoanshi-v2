@@ -36,14 +36,13 @@ import com.medicine.service.auth.ProfessionalIdentityService;
 import com.medicine.service.helporder.HelpOrderServicePolicy;
 import com.medicine.service.helporder.HelpOrderVoiceTranscriptionService;
 import com.medicine.service.notification.NotificationDispatchService;
-import com.medicine.service.storage.S3CompatibleObjectStorage;
+import com.medicine.service.storage.AttachmentDownloadPath;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import com.medicine.service.app.CareOperationService;
 import org.springframework.util.StringUtils;
 
-import java.time.Duration;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.Arrays;
@@ -56,14 +55,12 @@ public class AdminHelpOrderService {
 
     private final CareOperationService careOperations;
 
-    private static final Duration HELP_ORDER_DOWNLOAD_TTL = Duration.ofMinutes(15);
     private static final String EMERGENCY_ARCHIVED = "EMERGENCY_ARCHIVED";
 
     private final HelpOrderMapper helpOrderMapper;
     private final HelpOrderEventMapper helpOrderEventMapper;
     private final HelpOrderEventAttachmentMapper helpOrderEventAttachmentMapper;
     private final FileAssetMapper fileAssetMapper;
-    private final S3CompatibleObjectStorage objectStorage;
     private final NotificationDispatchService notificationDispatchService;
     private final ProfessionalIdentityService professionalIdentityService;
     private final PharmacistProfileMapper pharmacistProfileMapper;
@@ -83,7 +80,6 @@ public class AdminHelpOrderService {
             HelpOrderEventMapper helpOrderEventMapper,
             HelpOrderEventAttachmentMapper helpOrderEventAttachmentMapper,
             FileAssetMapper fileAssetMapper,
-            S3CompatibleObjectStorage objectStorage,
             NotificationDispatchService notificationDispatchService,
             ProfessionalIdentityService professionalIdentityService,
             PharmacistProfileMapper pharmacistProfileMapper,
@@ -102,7 +98,6 @@ public class AdminHelpOrderService {
         this.helpOrderEventMapper = helpOrderEventMapper;
         this.helpOrderEventAttachmentMapper = helpOrderEventAttachmentMapper;
         this.fileAssetMapper = fileAssetMapper;
-        this.objectStorage = objectStorage;
         this.notificationDispatchService = notificationDispatchService;
         this.professionalIdentityService = professionalIdentityService;
         this.pharmacistProfileMapper = pharmacistProfileMapper;
@@ -139,14 +134,22 @@ public class AdminHelpOrderService {
 
     public HelpOrderDTO getDetail(JwtClaims claims, Long id) {
         ProfessionalScope scope = resolveScope(claims);
-        HelpOrder order = requireOrder(claims.getTenantId(), id);
+        return toDto(scope, requireViewAccess(scope, id), true);
+    }
+
+    public HelpOrder requireViewAccess(JwtClaims claims, Long id) {
+        return requireViewAccess(resolveScope(claims), id);
+    }
+
+    private HelpOrder requireViewAccess(ProfessionalScope scope, Long id) {
+        HelpOrder order = requireOrder(scope.tenantId(), id);
         assertVisible(scope, order);
-        return toDto(scope, order, true);
+        return order;
     }
 
     public boolean canView(JwtClaims claims, Long id) {
         try {
-            assertVisible(resolveScope(claims), requireOrder(claims.getTenantId(), id));
+            requireViewAccess(claims, id);
             return true;
         } catch (BusinessException ex) {
             return false;
@@ -219,6 +222,7 @@ public class AdminHelpOrderService {
             if (!"WAITING_DOCTOR".equals(order.getStatus()) && !"DOCTOR_IN_PROGRESS".equals(order.getStatus())) {
                 throw new BusinessException(ErrorCode.HELP_ORDER_STATUS_CONFLICT.getCode(), ErrorCode.HELP_ORDER_STATUS_CONFLICT.getMessage());
             }
+            assertVisible(scope, order);
             order.setStatus("DOCTOR_IN_PROGRESS");
             order.setCurrentHandlerType("DOCTOR");
             order.setCurrentHandlerId(scope.operatorId());
@@ -265,6 +269,9 @@ public class AdminHelpOrderService {
         }
         if (!"SUBMITTED".equals(order.getStatus()) && !"PHARMACIST_IN_PROGRESS".equals(order.getStatus())) {
             throw new BusinessException(ErrorCode.HELP_ORDER_STATUS_CONFLICT.getCode(), ErrorCode.HELP_ORDER_STATUS_CONFLICT.getMessage());
+        }
+        if (request.getDoctorId() != null && doctorProfileMapper.selectById(claims.getTenantId(), request.getDoctorId()) == null) {
+            throw new BusinessException(400, "指定医生不可用");
         }
 
         LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
@@ -423,6 +430,7 @@ public class AdminHelpOrderService {
         if (!"WAITING_DOCTOR".equals(order.getStatus()) && !"DOCTOR_IN_PROGRESS".equals(order.getStatus())) {
             throw new BusinessException(ErrorCode.HELP_ORDER_STATUS_CONFLICT.getCode(), ErrorCode.HELP_ORDER_STATUS_CONFLICT.getMessage());
         }
+        assertVisible(scope, order);
 
         String decisionResult = normalizeDecisionResult(request.getDecisionResult());
         String content = requireText(request.getContent());
@@ -494,57 +502,30 @@ public class AdminHelpOrderService {
     }
 
     private void assertVisible(ProfessionalScope scope, HelpOrder order) {
-        if ("PHARMACIST".equals(scope.operatorType())) {
-            if ("SUBMITTED".equals(order.getStatus())) {
-                return;
-            }
-            if ("PHARMACIST".equals(order.getCurrentHandlerType()) && scope.operatorId().equals(order.getCurrentHandlerId())) {
-                return;
-            }
-            if (scope.operatorId().equals(order.getResponsiblePharmacistId())) {
-                return;
-            }
-            if (order.getResponsiblePharmacistId() == null && order.getCurrentHandlerId() == null) {
-                return;
-            }
-        } else if ("DOCTOR".equals(scope.operatorType())) {
-            if (scope.operatorId().equals(order.getAssignedDoctorId())) {
-                return;
-            }
-            if (order.getAssignedDoctorId() == null && ("WAITING_DOCTOR".equals(order.getStatus()) || "DOCTOR_IN_PROGRESS".equals(order.getStatus()))) {
-                return;
-            }
+        boolean allowed = switch (scope.operatorType()) {
+            case "PHARMACIST" -> HelpOrderServicePolicy.canViewAsPharmacist(order, scope.operatorId());
+            case "DOCTOR" -> HelpOrderServicePolicy.canViewAsDoctor(order, scope.operatorId());
+            default -> false;
+        };
+        if (!allowed) {
+            throw new BusinessException(ErrorCode.HELP_ORDER_PERMISSION_DENIED.getCode(), ErrorCode.HELP_ORDER_PERMISSION_DENIED.getMessage());
         }
-        throw new BusinessException(ErrorCode.HELP_ORDER_PERMISSION_DENIED.getCode(), ErrorCode.HELP_ORDER_PERMISSION_DENIED.getMessage());
     }
 
     private void ensurePharmacistCanHandle(Long pharmacistId, HelpOrder order) {
-        if ("SUBMITTED".equals(order.getStatus())) {
-            return;
-        }
-        if ("PHARMACIST".equals(order.getCurrentHandlerType()) && pharmacistId.equals(order.getCurrentHandlerId())) {
-            return;
-        }
-        if (pharmacistId.equals(order.getResponsiblePharmacistId())) {
-            return;
-        }
-        if (order.getResponsiblePharmacistId() == null && order.getCurrentHandlerId() == null) {
-            return;
-        }
-        throw new BusinessException(ErrorCode.HELP_ORDER_PERMISSION_DENIED.getCode(), ErrorCode.HELP_ORDER_PERMISSION_DENIED.getMessage());
+        assertVisible(new ProfessionalScope(order.getTenantId(), "PHARMACIST", pharmacistId), order);
     }
 
     private void ensureDoctorCanHandle(Long doctorId, HelpOrder order) {
-        if (order.getAssignedDoctorId() == null || doctorId.equals(order.getAssignedDoctorId())) {
-            return;
+        if (order.getAssignedDoctorId() != null && !doctorId.equals(order.getAssignedDoctorId())
+                || order.getAssignedDoctorId() == null && "DOCTOR".equals(order.getCurrentHandlerType())
+                && order.getCurrentHandlerId() != null && !doctorId.equals(order.getCurrentHandlerId())) {
+            throw new BusinessException(ErrorCode.HELP_ORDER_PERMISSION_DENIED.getCode(), ErrorCode.HELP_ORDER_PERMISSION_DENIED.getMessage());
         }
-        if ("DOCTOR".equals(order.getCurrentHandlerType()) && doctorId.equals(order.getCurrentHandlerId())) {
-            return;
-        }
-        throw new BusinessException(ErrorCode.HELP_ORDER_PERMISSION_DENIED.getCode(), ErrorCode.HELP_ORDER_PERMISSION_DENIED.getMessage());
     }
 
     private void ensureCurrentHandler(ProfessionalScope scope, HelpOrder order) {
+        assertVisible(scope, order);
         if (!scope.operatorType().equals(order.getCurrentHandlerType()) || !scope.operatorId().equals(order.getCurrentHandlerId())) {
             throw new BusinessException(ErrorCode.HELP_ORDER_PERMISSION_DENIED.getCode(), ErrorCode.HELP_ORDER_PERMISSION_DENIED.getMessage());
         }
@@ -678,11 +659,11 @@ public class AdminHelpOrderService {
             dto.setOriginalFilename(legacyFile.getOriginalFilename());
             dto.setMimeType(legacyFile.getMimeType());
             dto.setSizeBytes(legacyFile.getSizeBytes());
-            dto.setDownloadUrl(objectStorage.createPresignedDownloadUrl(legacyFile.getObjectKey(), HELP_ORDER_DOWNLOAD_TTL));
+            dto.setDownloadUrl(AttachmentDownloadPath.helpOrder(null, event.getHelpOrderId(), event.getId(), null));
             return List.of(dto);
         }
         attachments.forEach(attachment -> attachment.setDownloadUrl(
-                objectStorage.createPresignedDownloadUrl(attachment.getDownloadUrl(), HELP_ORDER_DOWNLOAD_TTL)
+                AttachmentDownloadPath.helpOrder(null, event.getHelpOrderId(), event.getId(), attachment.getId())
         ));
         attachments.forEach(attachment -> voiceTranscriptionService.attachTranscript(tenantId, attachment));
         return attachments;

@@ -26,11 +26,11 @@ import com.medicine.service.auth.AppPatientService;
 import com.medicine.service.helporder.HelpOrderServicePolicy;
 import com.medicine.service.helporder.HelpOrderVoiceTranscriptionService;
 import com.medicine.service.notification.NotificationDispatchService;
-import com.medicine.service.storage.S3CompatibleObjectStorage;
+import com.medicine.service.storage.AttachmentDownloadPath;
+import com.medicine.service.storage.AttachmentUploadKey;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
-import java.time.Duration;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
@@ -44,13 +44,11 @@ public class AppHelpOrderService {
 
     private static final long DEFAULT_TENANT_ID = 1L;
     private static final int MAX_EVENT_ATTACHMENTS = 3;
-    private static final Duration HELP_ORDER_DOWNLOAD_TTL = Duration.ofMinutes(15);
 
     private final HelpOrderMapper helpOrderMapper;
     private final HelpOrderEventMapper helpOrderEventMapper;
     private final HelpOrderEventAttachmentMapper helpOrderEventAttachmentMapper;
     private final FileAssetMapper fileAssetMapper;
-    private final S3CompatibleObjectStorage objectStorage;
     private final NotificationDispatchService notificationDispatchService;
     private final AppPatientService appPatientService;
     private final AppAccountMapper appAccountMapper;
@@ -65,7 +63,6 @@ public class AppHelpOrderService {
             HelpOrderEventMapper helpOrderEventMapper,
             HelpOrderEventAttachmentMapper helpOrderEventAttachmentMapper,
             FileAssetMapper fileAssetMapper,
-            S3CompatibleObjectStorage objectStorage,
             NotificationDispatchService notificationDispatchService,
             AppPatientService appPatientService,
             AppAccountMapper appAccountMapper,
@@ -79,7 +76,6 @@ public class AppHelpOrderService {
         this.helpOrderEventMapper = helpOrderEventMapper;
         this.helpOrderEventAttachmentMapper = helpOrderEventAttachmentMapper;
         this.fileAssetMapper = fileAssetMapper;
-        this.objectStorage = objectStorage;
         this.notificationDispatchService = notificationDispatchService;
         this.appPatientService = appPatientService;
         this.appAccountMapper = appAccountMapper;
@@ -200,21 +196,25 @@ public class AppHelpOrderService {
                         offset,
                         normalizedPageSize
                 ).stream()
-                .map(order -> toDto(order, false))
+                .map(order -> toDto(order, null))
                 .toList();
         return new PageResult<>(normalizedPageNo, normalizedPageSize, total, rows);
     }
 
     public HelpOrderDTO getDetail(String subject, Long id) {
         AppPatientService.AccessContext context = appPatientService.requireAccessContext(subject);
-        HelpOrder order = helpOrderMapper.selectById(DEFAULT_TENANT_ID, id);
+        return toDto(requireViewAccess(context, id), context);
+    }
+
+    public HelpOrder requireViewAccess(AppPatientService.AccessContext context, Long id) {
+        HelpOrder order = helpOrderMapper.selectById(context.patient().getTenantId(), id);
         if (order == null || !context.patient().getId().equals(order.getPatientId())) {
             throw new BusinessException(ErrorCode.HELP_ORDER_NOT_FOUND.getCode(), ErrorCode.HELP_ORDER_NOT_FOUND.getMessage());
         }
-        return toDto(order, true);
+        return order;
     }
 
-    private HelpOrderDTO toDto(HelpOrder order, boolean includeEvents) {
+    private HelpOrderDTO toDto(HelpOrder order, AppPatientService.AccessContext context) {
         HelpOrderDTO dto = new HelpOrderDTO();
         dto.setCareOperator(careOperations.latest("HELP_ORDER", order.getId()));
         dto.setId(order.getId());
@@ -239,13 +239,14 @@ public class AppHelpOrderService {
         dto.setRejectReason(order.getRejectReason());
         HelpOrderServicePolicy.applyTiming(dto, order);
         dto.setCreatedAt(formatDateTime(order.getCreateTime()));
-        if (includeEvents) {
-            dto.setEvents(helpOrderEventMapper.selectByHelpOrderId(DEFAULT_TENANT_ID, order.getId()).stream().map(this::toEventDto).toList());
+        if (context != null) {
+            dto.setEvents(helpOrderEventMapper.selectByHelpOrderId(DEFAULT_TENANT_ID, order.getId()).stream()
+                    .map(event -> toEventDto(context, order.getId(), event)).toList());
         }
         return dto;
     }
 
-    private HelpOrderDTO.EventDTO toEventDto(HelpOrderEvent event) {
+    private HelpOrderDTO.EventDTO toEventDto(AppPatientService.AccessContext context, Long orderId, HelpOrderEvent event) {
         HelpOrderDTO.EventDTO dto = new HelpOrderDTO.EventDTO();
         dto.setId(event.getId());
         dto.setEventType(event.getEventType());
@@ -261,7 +262,7 @@ public class AppHelpOrderService {
         }
         dto.setContent(event.getContent());
         dto.setAttachmentFileAssetId(event.getAttachmentFileAssetId());
-        dto.setAttachments(loadAttachmentDtos(event));
+        dto.setAttachments(loadAttachmentDtos(context, orderId, event));
         dto.setDecisionResult(extractDecisionResult(event.getMetadataJson()));
         dto.setEventAt(formatDateTime(event.getCreateTime()));
         return dto;
@@ -359,13 +360,14 @@ public class AppHelpOrderService {
             throw new BusinessException(ErrorCode.FILE_UPLOAD_INVALID_TYPE.getCode(), ErrorCode.FILE_UPLOAD_INVALID_TYPE.getMessage());
         }
         if (!context.operatorType().equals(fileAsset.getUploadedByType())
-                || !context.appAccount().getId().equals(fileAsset.getUploadedById())) {
+                || !context.appAccount().getId().equals(fileAsset.getUploadedById())
+                || !AttachmentUploadKey.belongsToCareContext(context, "HELP_ORDER_IMAGE", fileAsset.getObjectKey())) {
             throw new BusinessException(ErrorCode.HELP_ORDER_PERMISSION_DENIED.getCode(), ErrorCode.HELP_ORDER_PERMISSION_DENIED.getMessage());
         }
         return fileAsset;
     }
 
-    private List<HelpOrderAttachmentDTO> loadAttachmentDtos(HelpOrderEvent event) {
+    private List<HelpOrderAttachmentDTO> loadAttachmentDtos(AppPatientService.AccessContext context, Long orderId, HelpOrderEvent event) {
         List<HelpOrderAttachmentDTO> attachments = helpOrderEventAttachmentMapper.selectDtosByEventId(DEFAULT_TENANT_ID, event.getId());
         if (attachments.isEmpty() && event.getAttachmentFileAssetId() != null) {
             FileAsset legacyFile = fileAssetMapper.selectByIdAndTenant(DEFAULT_TENANT_ID, event.getAttachmentFileAssetId());
@@ -379,11 +381,11 @@ public class AppHelpOrderService {
             dto.setOriginalFilename(legacyFile.getOriginalFilename());
             dto.setMimeType(legacyFile.getMimeType());
             dto.setSizeBytes(legacyFile.getSizeBytes());
-            dto.setDownloadUrl(objectStorage.createPresignedDownloadUrl(legacyFile.getObjectKey(), HELP_ORDER_DOWNLOAD_TTL));
+            dto.setDownloadUrl(AttachmentDownloadPath.helpOrder(context, orderId, event.getId(), null));
             return List.of(dto);
         }
         attachments.forEach(attachment -> attachment.setDownloadUrl(
-                objectStorage.createPresignedDownloadUrl(attachment.getDownloadUrl(), HELP_ORDER_DOWNLOAD_TTL)
+                AttachmentDownloadPath.helpOrder(context, orderId, event.getId(), attachment.getId())
         ));
         attachments.forEach(attachment -> voiceTranscriptionService.attachTranscript(DEFAULT_TENANT_ID, attachment));
         return attachments;

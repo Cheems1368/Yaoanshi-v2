@@ -12,6 +12,7 @@ export function nativeRequest(config) {
   return pharmacistNative.request({
     path: config.url + (query ? `?${query}` : ''),
     method: (config.method || 'get').toUpperCase(),
-    body: config.data || null
+    body: config.data || null,
+    responseType: config.responseType
   })
 }

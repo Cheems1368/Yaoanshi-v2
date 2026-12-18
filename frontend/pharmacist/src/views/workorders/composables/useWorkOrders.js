@@ -98,6 +98,7 @@ export function useWorkOrders(role, api) {
   const selectedId = ref(null)
   const detail = ref(null)
   const detailLoading = ref(false)
+  let detailVersion = 0
 
   const drafts = reactive(new Map())
   const unreadIds = reactive(new Set())
@@ -117,20 +118,26 @@ export function useWorkOrders(role, api) {
   }
 
   async function loadDetail(id) {
+    if (selectedId.value !== id) return
+    const version = ++detailVersion
     detailLoading.value = true
     try {
       const response = await api.getWorkOrderDetail(id)
-      detail.value = response.data
+      if (version === detailVersion) detail.value = response.data
+    } catch (error) {
+      if (version === detailVersion) detail.value = null
+      throw error
     } finally {
-      detailLoading.value = false
+      if (version === detailVersion) detailLoading.value = false
     }
   }
 
   async function selectOrder(id) {
+    if (selectedId.value !== id) detail.value = null
     selectedId.value = id
     unreadIds.delete(id)
     await loadDetail(id)
-    router.replace({ query: { ...route.query, id } })
+    if (selectedId.value === id) router.replace({ query: { ...route.query, id } })
   }
 
   async function claim(id) {

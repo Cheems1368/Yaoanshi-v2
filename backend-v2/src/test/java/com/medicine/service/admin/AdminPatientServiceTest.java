@@ -174,6 +174,7 @@ class AdminPatientServiceTest {
         patient.setAge(58);
 
         when(professionalIdentityService.getOrCreatePharmacistProfile(claims)).thenReturn(pharmacistProfile);
+        when(patientMapper.selectByIdForUpdate(1L, 3001L)).thenReturn(patient);
         when(patientMapper.selectByIdAndTenant(1L, 3001L)).thenReturn(patient);
         when(pharmacistProfileMapper.selectById(1L, 9001L)).thenReturn(pharmacistProfile);
         when(patientFamilyBindingMapper.selectActiveByPatientId(1L, 3001L)).thenReturn(List.of());
@@ -212,7 +213,7 @@ class AdminPatientServiceTest {
     void shouldNotAllowOtherPharmacistToEditPatient() {
         JwtClaims claims = professionalClaims();
         when(professionalIdentityService.getOrCreatePharmacistProfile(claims)).thenReturn(pharmacistProfile(9001L));
-        when(patientMapper.selectByIdAndTenant(1L, 3001L)).thenReturn(patient(3001L, 9002L));
+        when(patientMapper.selectByIdForUpdate(1L, 3001L)).thenReturn(patient(3001L, 9002L));
 
         assertThatThrownBy(() -> adminPatientService.updatePatient(claims, 3001L, new AdminPatientUpdateRequest()))
                 .isInstanceOf(BusinessException.class)

@@ -1,3 +1,4 @@
+import { patientSession } from '@/app/session'
 import { appNotificationService } from '@/modules/patient/api/mvp'
 
 const EVENT_NAME = 'app-notification'
@@ -13,11 +14,12 @@ function resolveWebSocketUrl() {
   return `${wsBase}/ws/app-notifications`
 }
 
-export function createAppNotificationClient(getToken?: () => string | null) {
+export function createAppNotificationClient(getToken: () => string | null, onConnected: () => void) {
   let socket: WebSocket | null = null
   let reconnectTimer: number | null = null
   let manualClose = false
-  let connecting = false
+  let connectionVersion = 0
+  let pending: number | null = null
 
   const scheduleReconnect = () => {
     if (manualClose || reconnectTimer !== null) {
@@ -31,6 +33,8 @@ export function createAppNotificationClient(getToken?: () => string | null) {
 
   const disconnect = () => {
     manualClose = true
+    connectionVersion++
+    pending = null
     if (reconnectTimer !== null) {
       window.clearTimeout(reconnectTimer)
       reconnectTimer = null
@@ -42,7 +46,7 @@ export function createAppNotificationClient(getToken?: () => string | null) {
   }
 
   const connect = async () => {
-    const token = getToken?.()
+    const token = getToken()
     if (!token) {
       disconnect()
       return
@@ -50,29 +54,34 @@ export function createAppNotificationClient(getToken?: () => string | null) {
     if (socket && (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING)) {
       return
     }
-    if (connecting) {
-      return
-    }
+    if (pending !== null) return
 
     manualClose = false
-    connecting = true
+    const version = ++connectionVersion
+    const generation = patientSession.getSessionGeneration()
+    const current = () => version === connectionVersion && generation === patientSession.getSessionGeneration() && !manualClose
+    pending = version
+    let connected: WebSocket
 
     try {
       const response = await appNotificationService.createSocketTicket()
+      if (!current()) return
       const ticket = response.data?.ticket
-      if (!ticket) {
-        throw new Error('Missing app notification socket ticket')
-      }
-      socket = new WebSocket(`${resolveWebSocketUrl()}?ticket=${encodeURIComponent(ticket)}`)
-    } catch (error) {
-      console.error('Failed to create app notification socket ticket:', error)
-      scheduleReconnect()
+      if (!ticket) throw new Error('Missing app notification socket ticket')
+      connected = new WebSocket(`${resolveWebSocketUrl()}?ticket=${encodeURIComponent(ticket)}`)
+      socket = connected
+    } catch {
+      if (current()) scheduleReconnect()
       return
     } finally {
-      connecting = false
+      if (pending === version) pending = null
     }
 
-    socket.onmessage = (event) => {
+    connected.onopen = () => {
+      if (current() && socket === connected) onConnected()
+    }
+    connected.onmessage = (event) => {
+      if (!current() || socket !== connected) return
       try {
         const payload = JSON.parse(event.data)
         window.dispatchEvent(new CustomEvent(EVENT_NAME, { detail: payload }))
@@ -81,15 +90,14 @@ export function createAppNotificationClient(getToken?: () => string | null) {
       }
     }
 
-    socket.onerror = () => {
-      if (socket && socket.readyState === WebSocket.OPEN) {
-        socket.close()
-      }
+    connected.onerror = () => {
+      if (current() && connected.readyState === WebSocket.OPEN) connected.close()
     }
 
-    socket.onclose = () => {
+    connected.onclose = () => {
+      if (socket !== connected) return
       socket = null
-      scheduleReconnect()
+      if (current()) scheduleReconnect()
     }
   }
 

@@ -120,6 +120,32 @@ class AdminMedicationPlanServiceTest {
         verifyNoInteractions(medicationDoseTaskMapper);
     }
 
+    @Test
+    void deniesAccessToOtherPharmacistsPatientThroughEveryPlanEntryPoint() {
+        JwtClaims claims = pharmacistClaims();
+        PharmacistProfile pharmacist = stubReportAccess(claims);
+        when(helpOrderMapper.lockPatient(1L, 201L)).thenReturn(201L);
+        doThrow(new BusinessException(40020, "PATIENT_MANAGEMENT_PERMISSION_DENIED"))
+                .when(patientService).requireAccessiblePatient(1L, 201L, pharmacist);
+        MedicationPlanDTO request = new MedicationPlanDTO();
+        request.setPatientId(201L);
+
+        assertThatThrownBy(() -> adminMedicationPlanService.getPlan(claims, 300L))
+                .isInstanceOf(BusinessException.class).hasMessage("PATIENT_MANAGEMENT_PERMISSION_DENIED");
+        assertThatThrownBy(() -> adminMedicationPlanService.getPlanTasks(claims, 300L, null, null))
+                .isInstanceOf(BusinessException.class).hasMessage("PATIENT_MANAGEMENT_PERMISSION_DENIED");
+        assertThatThrownBy(() -> adminMedicationPlanService.ddiCheckForPlan(claims, 300L))
+                .isInstanceOf(BusinessException.class).hasMessage("PATIENT_MANAGEMENT_PERMISSION_DENIED");
+        assertThatThrownBy(() -> adminMedicationPlanService.createPlan(claims, request))
+                .isInstanceOf(BusinessException.class).hasMessage("PATIENT_MANAGEMENT_PERMISSION_DENIED");
+        assertThatThrownBy(() -> adminMedicationPlanService.updatePlan(claims, 300L, request))
+                .isInstanceOf(BusinessException.class).hasMessage("PATIENT_MANAGEMENT_PERMISSION_DENIED");
+        assertThatThrownBy(() -> adminMedicationPlanService.activatePlan(claims, 300L, null))
+                .isInstanceOf(BusinessException.class).hasMessage("PATIENT_MANAGEMENT_PERMISSION_DENIED");
+
+        verifyNoInteractions(medicationPlanItemMapper, medicationPlanEventMapper, medicationDoseTaskMapper, appDdiScreeningService);
+    }
+
     @ParameterizedTest
     @CsvSource({
             "7,,,2026-12-11,2026-12-17",
@@ -240,7 +266,7 @@ class AdminMedicationPlanServiceTest {
     @Test
     void shouldMapDoseTasksWithinExplicitDateRange() {
         JwtClaims claims = pharmacistClaims();
-        when(professionalIdentityService.getOrCreatePharmacistProfile(claims)).thenReturn(pharmacistProfile());
+        stubReportAccess(claims);
         when(medicationDoseTaskMapper.selectByPlanIdAndDateRange(1L, 300L, LocalDate.parse("2026-03-01"), LocalDate.parse("2026-03-02")))
                 .thenReturn(List.of(doseTask()));
 
@@ -282,10 +308,10 @@ class AdminMedicationPlanServiceTest {
     @Test
     void shouldRejectInvalidDateFormatWhenQueryingDoseTasks() {
         JwtClaims claims = pharmacistClaims();
-        when(professionalIdentityService.getOrCreatePharmacistProfile(claims)).thenReturn(pharmacistProfile());
+        stubReportAccess(claims);
 
         assertThatThrownBy(() -> adminMedicationPlanService.getPlanTasks(claims, 300L, "bad-date", "2026-03-07"))
-                .isInstanceOf(RuntimeException.class);
+                .isInstanceOf(java.time.format.DateTimeParseException.class);
     }
 
     private PharmacistProfile stubReportAccess(JwtClaims claims) {

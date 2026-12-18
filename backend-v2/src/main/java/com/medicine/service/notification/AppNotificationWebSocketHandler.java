@@ -46,7 +46,7 @@ public class AppNotificationWebSocketHandler extends TextWebSocketHandler {
         }
         session.getAttributes().put("targetType", target.targetType());
         session.getAttributes().put("targetId", target.targetId());
-        realtimeService.register(session, target.targetType(), target.targetId());
+        realtimeService.register(session, target.tenantId(), target.targetId());
     }
 
     @Override

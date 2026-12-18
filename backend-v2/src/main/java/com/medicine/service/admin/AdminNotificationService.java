@@ -44,13 +44,14 @@ public class AdminNotificationService {
     }
 
     public PageResult<NotificationLogDTO> list(JwtClaims claims, String businessType, String deliveryStatus, int pageNo, int pageSize) {
-        professionalIdentityService.getOrCreatePharmacistProfile(claims);
+        Long pharmacistId = professionalIdentityService.getOrCreatePharmacistProfile(claims).getId();
         int normalizedPageNo = Math.max(pageNo, 1);
         int normalizedPageSize = Math.max(pageSize, 1);
         int offset = (normalizedPageNo - 1) * normalizedPageSize;
-        long total = notificationLogMapper.count(claims.getTenantId(), blankToNull(businessType), blankToNull(deliveryStatus));
+        long total = notificationLogMapper.count(claims.getTenantId(), pharmacistId, blankToNull(businessType), blankToNull(deliveryStatus));
         List<NotificationLogDTO> rows = notificationLogMapper.search(
                         claims.getTenantId(),
+                        pharmacistId,
                         blankToNull(businessType),
                         blankToNull(deliveryStatus),
                         offset,

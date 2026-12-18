@@ -6,6 +6,7 @@ import com.medicine.api.dto.helporder.HelpOrderVoiceTranscriptDTO;
 import com.medicine.common.exception.BusinessException;
 import com.medicine.common.exception.ErrorCode;
 import com.medicine.domain.file.FileAsset;
+import com.medicine.service.storage.AttachmentUploadKey;
 import com.medicine.domain.helporder.HelpOrder;
 import com.medicine.domain.helporder.HelpOrderEventAttachment;
 import com.medicine.domain.helporder.HelpOrderVoiceTranscript;
@@ -199,7 +200,8 @@ public class HelpOrderVoiceTranscriptionService {
             throw new BusinessException(ErrorCode.FILE_UPLOAD_INVALID_TYPE.getCode(), ErrorCode.FILE_UPLOAD_INVALID_TYPE.getMessage());
         }
         if (!context.operatorType().equals(fileAsset.getUploadedByType())
-                || !context.appAccount().getId().equals(fileAsset.getUploadedById())) {
+                || !context.appAccount().getId().equals(fileAsset.getUploadedById())
+                || !AttachmentUploadKey.belongsToCareContext(context, businessType, fileAsset.getObjectKey())) {
             throw new BusinessException(ErrorCode.HELP_ORDER_PERMISSION_DENIED.getCode(), ErrorCode.HELP_ORDER_PERMISSION_DENIED.getMessage());
         }
         return fileAsset;

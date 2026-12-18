@@ -669,6 +669,8 @@ Success:
 Error:
 
 - If either party unbinds, deny further patient actions and return the family to `/family-accounts` waiting state; clear cached views and reminders. Offline writes must revalidate the original binding before replay.
+- On reconnection verify the account, patient and original careBindingId before replay. A new invitation to the same patient cannot revive pending actions from the former relationship. Discard late responses from the previous context.
+- The patient, pharmacist and doctor clients fetch protected prescription and help-order media through authenticated relative download paths. Reject old external URLs. Release temporary media URLs on view disposal or loss of authorization. A failed preview must not expose a storage URL.
 
 ## 5. Pharmacist Web flow
 
