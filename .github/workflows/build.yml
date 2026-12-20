@@ -178,8 +178,6 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
       - name: Install locked dependencies
         run: npm ci
       - name: Build and sync Web assets
