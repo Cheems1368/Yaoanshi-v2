@@ -1,7 +1,20 @@
 <template>
   <section class="srm-panel">
+    <h4 class="srm-panel__title">本批筛查结果</h4>
+    <el-alert v-if="blocked" type="warning" :closable="false"
+      :title="detail.screeningStatus ? '筛查待核，重新筛查成功前不能确认接收或转入计划。' : '暂无筛查记录'" />
+    <p v-if="detail.patientContext?.medicationRiskCheckedAt">
+      最近成功筛查 {{ detail.patientContext.medicationRiskCheckedAt }}
+    </p>
+    <AdminDdiRiskCardList v-if="detail.patientContext?.medicationRiskCards?.length"
+      v-model="expandedRiskKey" :alerts="detail.patientContext.medicationRiskCards" />
+    <p v-else-if="!blocked">最近一次筛查未返回高、中风险提示。</p>
+    <el-button v-if="!readonly" :loading="actionLoading === 'rescreen'" :disabled="Boolean(actionLoading)" @click="rescreen">
+      重新筛查
+    </el-button>
     <h4 class="srm-panel__title">自报药品列表</h4>
 
+    <el-alert v-if="loadError" title="自报药物加载失败，请重试" type="error" :closable="false"><el-button text @click="loadMedications">重试</el-button></el-alert>
     <div v-if="loading" class="srm-panel__loading">
       <el-skeleton :rows="3" animated />
     </div>
@@ -12,61 +25,88 @@
       <div v-for="med in medications" :key="med.id" class="srm-item">
         <div class="srm-item__info">
           <span class="srm-item__name">{{ med.drugName }}</span>
+          <span class="srm-item__meta">操作人：{{ careOperatorText(med.careOperator, med.operatorType === 'FAMILY' ? '亲情号' : '本人') }}</span>
           <span v-if="med.dosage" class="srm-item__meta">{{ med.dosage }}</span>
           <span v-if="med.notes" class="srm-item__meta">备注：{{ med.notes }}</span>
           <el-tag :type="statusTagType(med.status)" size="small" effect="plain" class="srm-item__tag">
             {{ statusText(med.status) }}
           </el-tag>
         </div>
-        <div v-if="med.status === 'PENDING' || med.status === 'ACTIVE'" class="srm-item__actions">
-          <el-button v-if="med.status === 'PENDING'" type="success" size="small" :loading="actionLoading === `ack-${med.id}`" @click="acknowledge(med)">
+        <div v-if="(med.status === 'PENDING' || (!mobile && med.status === 'ACTIVE')) && !readonly" class="srm-item__actions">
+          <el-button v-if="med.status === 'PENDING'" type="success" size="small" :disabled="blocked || Boolean(actionLoading)" :loading="actionLoading === `ack-${med.id}`" @click="acknowledge(med)">
             已知晓
           </el-button>
-          <el-button type="danger" size="small" plain :loading="actionLoading === `rej-${med.id}`" @click="openRejectDialog(med)">
+          <el-button type="danger" size="small" plain :disabled="mobile && Boolean(actionLoading)" :loading="actionLoading === `rej-${med.id}`" @click="openRejectDialog(med)">
             {{ med.status === 'ACTIVE' ? '停用' : '驳回' }}
           </el-button>
-          <el-button size="small" plain @click="goToTransfer(med)">
+          <el-button v-if="!mobile" size="small" plain :disabled="blocked || Boolean(actionLoading)" @click="goToTransfer(med)">
             转入正式计划
           </el-button>
         </div>
       </div>
     </div>
 
-    <el-dialog v-model="rejectDialogVisible" :title="rejectingMed?.status === 'ACTIVE' ? '停用原因' : '驳回原因'" width="380px" :append-to-body="true">
+    <p v-if="mobile" class="srm-mobile-tip">转入正式用药计划请在电脑工作台完成。</p>
+    <el-dialog v-model="rejectDialogVisible" :title="rejectingMed?.status === 'ACTIVE' ? '停用原因' : '驳回原因'" :width="mobile ? '90%' : '380px'" :append-to-body="true">
       <el-input
         v-model="rejectReason"
         type="textarea"
         :rows="3"
-        placeholder="请输入原因（可选）"
+        :placeholder="mobile ? '请输入驳回原因' : '请输入原因（可选）'"
       />
       <template #footer>
         <el-button @click="rejectDialogVisible = false">取消</el-button>
-        <el-button type="danger" :loading="actionLoading === `rej-${rejectingId}`" @click="confirmReject">{{ rejectingMed?.status === 'ACTIVE' ? '确认停用' : '确认驳回' }}</el-button>
+        <el-button type="danger" :disabled="readonly || (mobile && (!rejectReason.trim() || Boolean(actionLoading)))" :loading="actionLoading === `rej-${rejectingId}`" @click="confirmReject">{{ rejectingMed?.status === 'ACTIVE' ? '确认停用' : '确认驳回' }}</el-button>
       </template>
     </el-dialog>
   </section>
 </template>
 
 <script setup>
+import { careOperatorText } from '@/utils/careOperator'
 import { ElMessage } from 'element-plus'
-import { onMounted, ref, watch } from 'vue'
+import AdminDdiRiskCardList from '@/components/ddi/AdminDdiRiskCardList.vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import {
+  rescreenSelfReport,
   acknowledgeSelfReportedMedication,
   getSelfReportedMedicationsForWorkOrder,
   rejectSelfReportedMedication
 } from '@/modules/pharmacist/api/workorders'
 
 const props = defineProps({
+  detail: { type: Object, required: true },
   orderId: { type: [Number, String], required: true },
-  patientId: { type: [Number, String], default: null }
+  patientId: { type: [Number, String], default: null },
+  mobile: { type: Boolean, default: false },
+  readonly: { type: Boolean, default: false }
 })
 
-const emit = defineEmits(['refresh'])
+const emit = defineEmits(['refresh', 'pending'])
+
+const blocked = computed(() => props.detail.screeningStatus !== 'COMPLETED')
+const expandedRiskKey = ref('')
+const rescreen = async () => {
+  if (props.readonly || actionLoading.value) return
+  actionLoading.value = 'rescreen'
+  try {
+    const response = await rescreenSelfReport(props.orderId)
+    const status = response.data?.data ?? response.data
+    if (status === 'COMPLETED') ElMessage.success('筛查完成')
+    else ElMessage.warning('筛查尚未完成，请稍后重试')
+    emit('refresh')
+  } catch (e) {
+    ElMessage.error(e?.message || '复筛失败')
+  } finally {
+    actionLoading.value = null
+  }
+}
 
 const router = useRouter()
 const loading = ref(false)
 const medications = ref([])
+const loadError = ref(false)
 const actionLoading = ref(null)
 
 const rejectDialogVisible = ref(false)
@@ -77,17 +117,21 @@ const rejectingId = ref(null)
 const loadMedications = async () => {
   if (!props.orderId) return
   loading.value = true
+  loadError.value = false
   try {
     const res = await getSelfReportedMedicationsForWorkOrder(props.orderId)
     medications.value = res.data?.data ?? res.data ?? []
+    emit('pending', medications.value.some((med) => med.status === 'PENDING'))
   } catch {
     medications.value = []
+    loadError.value = true
   } finally {
     loading.value = false
   }
 }
 
 const acknowledge = async (med) => {
+  if (props.readonly || (props.mobile && actionLoading.value)) return
   actionLoading.value = `ack-${med.id}`
   try {
     await acknowledgeSelfReportedMedication(props.orderId, med.id)
@@ -110,6 +154,8 @@ const openRejectDialog = (med) => {
 
 const confirmReject = async () => {
   if (!rejectingMed.value) return
+  if (props.readonly || (props.mobile && actionLoading.value)) return
+  if (props.mobile && !rejectReason.value.trim()) return
   actionLoading.value = `rej-${rejectingMed.value.id}`
   try {
     await rejectSelfReportedMedication(props.orderId, rejectingMed.value.id, rejectReason.value.trim())

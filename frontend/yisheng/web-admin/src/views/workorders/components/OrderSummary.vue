@@ -9,24 +9,25 @@
       <article class="summary-card">
         <div class="summary-card__status">
           <el-tag :type="statusTagType(detail.status)" effect="plain">
-            {{ statusText(detail.status, role) }}
+            {{ statusText(detail.status, role, detail.requiresOfflineEmergency) }}
           </el-tag>
-          <el-tag v-if="detail.priority === 'URGENT'" type="danger" size="small" effect="plain">
-            紧急
+          <el-tag v-if="detail.priority === 'URGENT' && !detail.requiresOfflineEmergency" type="danger" size="small" effect="plain">
+            高风险
           </el-tag>
         </div>
-        <span>当前处理：{{ detail.currentHandlerName || '待分配' }}</span>
-        <span>医生：{{ detail.assignedDoctorName || '未指定' }}</span>
+        <span v-if="!detail.requiresOfflineEmergency">当前处理：{{ detail.currentHandlerName || '待分配' }}</span>
+        <span v-if="!detail.requiresOfflineEmergency">医生：{{ detail.assignedDoctorName || '未指定' }}</span>
       </article>
     </div>
 
     <p class="summary-desc">{{ detail.description }}</p>
-    <p v-if="detail.serviceNotice" class="summary-note">服务说明：{{ detail.serviceNotice }}</p>
+    <OrderServiceInfo :order="detail" :role="role" />
     <p v-if="detail.rejectReason" class="summary-note summary-note--danger">驳回原因：{{ detail.rejectReason }}</p>
   </section>
 </template>
 
 <script setup>
+import OrderServiceInfo from './OrderServiceInfo.vue'
 import { statusTagType, statusText, categoryText } from '../composables/useWorkOrders'
 
 defineProps({

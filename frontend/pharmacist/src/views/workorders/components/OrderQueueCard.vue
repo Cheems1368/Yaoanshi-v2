@@ -6,16 +6,15 @@
     <div class="queue-card__header">
       <strong class="queue-card__name">{{ order.patientName }}</strong>
       <el-tag :type="statusTagType(order.status)" size="small" effect="plain">
-        {{ statusText(order.status, role) }}
+        {{ statusText(order.status, role, order.requiresOfflineEmergency) }}
       </el-tag>
     </div>
     <p class="queue-card__title">{{ order.title }}</p>
+    <OrderServiceInfo v-if="!order.requiresOfflineEmergency" :order="order" :role="role" compact />
     <div class="queue-card__footer">
       <span class="queue-card__time">{{ relativeTime(order.createdAt) }}</span>
       <div class="queue-card__badges">
-        <el-tag v-if="order.priority === 'URGENT'" type="danger" size="small" effect="plain">
-          紧急
-        </el-tag>
+        <OrderPriority :order="order" />
         <span v-if="hasNewReply" class="queue-card__dot" />
       </div>
     </div>
@@ -23,6 +22,8 @@
 </template>
 
 <script setup>
+import OrderPriority from './OrderPriority.vue'
+import OrderServiceInfo from './OrderServiceInfo.vue'
 import { statusTagType, statusText, relativeTime } from '../composables/useWorkOrders'
 
 defineProps({

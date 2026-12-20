@@ -1,6 +1,8 @@
 package com.medicine.service.auth;
 
 import com.medicine.api.dto.auth.BindPatientRequest;
+import com.medicine.api.dto.identity.AcceptFamilyInvitationRequest;
+import org.springframework.transaction.annotation.Transactional;
 import com.medicine.api.dto.identity.AppFamilyBindingDTO;
 import com.medicine.api.dto.identity.AppPatientSummaryDTO;
 import com.medicine.api.dto.identity.CreateFamilyBindingRequest;
@@ -12,9 +14,7 @@ import com.medicine.domain.identity.PatientFamilyBinding;
 import com.medicine.repository.identity.AppAccountMapper;
 import com.medicine.repository.identity.PatientFamilyBindingMapper;
 import com.medicine.repository.identity.PatientMapper;
-import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
 import java.time.LocalDateTime;
@@ -26,15 +26,18 @@ public class AppPatientService {
 
     private static final long DEFAULT_TENANT_ID = 1L;
 
+    private final org.springframework.context.ApplicationEventPublisher events;
     private final PatientMapper patientMapper;
     private final AppAccountMapper appAccountMapper;
     private final PatientFamilyBindingMapper patientFamilyBindingMapper;
 
     public AppPatientService(
+            org.springframework.context.ApplicationEventPublisher events,
             PatientMapper patientMapper,
             AppAccountMapper appAccountMapper,
             PatientFamilyBindingMapper patientFamilyBindingMapper
     ) {
+        this.events = events;
         this.patientMapper = patientMapper;
         this.appAccountMapper = appAccountMapper;
         this.patientFamilyBindingMapper = patientFamilyBindingMapper;
@@ -54,14 +57,12 @@ public class AppPatientService {
             throw new BusinessException(400, "BAD_REQUEST");
         }
 
-        AppAccount appAccount = appAccountMapper.selectActiveByMobile(DEFAULT_TENANT_ID, subject);
-        if (appAccount == null) {
-            throw new BusinessException(400, "BAD_REQUEST");
-        }
+        patientFamilyBindingMapper.lockChanges(DEFAULT_TENANT_ID);
+        // Acquire the guard before the first consistent read (MySQL repeatable-read).
+        AppAccount appAccount = requireAppAccount(subject);
         if ("FAMILY".equalsIgnoreCase(appAccount.getAccountType())) {
-            throw new BusinessException(400, "BAD_REQUEST");
+            throw new BusinessException(403, "FAMILY_CANNOT_BIND_SELF");
         }
-
         Patient currentPatient = patientMapper.selectByAppAccountId(DEFAULT_TENANT_ID, appAccount.getId());
         if (currentPatient != null && !hospitalPatientId.equals(currentPatient.getHospitalPatientId())) {
             throw new BusinessException(ErrorCode.PATIENT_BIND_CONFLICT.getCode(), ErrorCode.PATIENT_BIND_CONFLICT.getMessage());
@@ -117,132 +118,196 @@ public class AppPatientService {
     }
 
     public List<AppFamilyBindingDTO> getFamilyBindings(String subject) {
-        AppAccount appAccount = appAccountMapper.selectActiveByMobile(DEFAULT_TENANT_ID, subject);
-        if (appAccount == null) {
-            return List.of();
+        AppAccount account = requireAppAccount(subject);
+        if ("FAMILY".equalsIgnoreCase(account.getAccountType())) {
+            return patientFamilyBindingMapper.selectActiveByFamilyAccountId(DEFAULT_TENANT_ID, account.getId())
+                    .stream().map(this::toFamilyBindingSummary).toList();
         }
+        Patient patient = patientMapper.selectByAppAccountId(DEFAULT_TENANT_ID, account.getId());
+        if (patient == null) return List.of();
+        return patientFamilyBindingMapper.selectOpenByPatientId(DEFAULT_TENANT_ID, patient.getId())
+                .stream().map(this::toFamilyBindingSummary).toList();
+    }
 
-        if (!"PATIENT".equalsIgnoreCase(appAccount.getAccountType())) {
-            throw new BusinessException(400, "BAD_REQUEST");
-        }
-
-        Patient patient = patientMapper.selectByAppAccountId(DEFAULT_TENANT_ID, appAccount.getId());
-        if (patient == null) {
-            return List.of();
-        }
-        return patientFamilyBindingMapper.selectActiveByPatientId(DEFAULT_TENANT_ID, patient.getId())
-                .stream()
-                .map(this::toFamilyBindingSummary)
-                .toList();
+    public List<AppFamilyBindingDTO> getInvitations(String subject) {
+        AppAccount account = requireAppAccount(subject);
+        return patientFamilyBindingMapper.selectInvitations(DEFAULT_TENANT_ID, account.getId())
+                .stream().map(this::toFamilyBindingSummary).toList();
     }
 
     @Transactional
     public AppFamilyBindingDTO createFamilyBinding(String subject, CreateFamilyBindingRequest request) {
-        AppAccount ownerAccount = requireAppAccount(subject);
-        if (!"PATIENT".equalsIgnoreCase(ownerAccount.getAccountType())) {
-            throw new BusinessException(400, "BAD_REQUEST");
-        }
-        Patient patient = requireOwnedPatient(ownerAccount);
-        patientMapper.lockByIdAndTenant(DEFAULT_TENANT_ID, patient.getId());
-        if (patientFamilyBindingMapper.countActiveByPatientId(DEFAULT_TENANT_ID, patient.getId()) >= 2) {
-            throw new BusinessException(400, "FAMILY_BINDING_LIMIT_REACHED");
-        }
-
-        String familyMobile = normalize(request.getFamilyMobile());
-        if (!isValidMobile(familyMobile)) {
-            throw new BusinessException(400, "BAD_REQUEST");
-        }
-
-        AppAccount familyAccount = appAccountMapper.selectActiveByMobile(DEFAULT_TENANT_ID, familyMobile);
+        patientFamilyBindingMapper.lockChanges(DEFAULT_TENANT_ID);
+        patientFamilyBindingMapper.expireInvitations(DEFAULT_TENANT_ID);
+        AppAccount owner = requireAppAccount(subject);
+        if (!"PATIENT".equalsIgnoreCase(owner.getAccountType())) throw new BusinessException(403, "FAMILY_MANAGEMENT_FORBIDDEN");
+        Patient patient = requireOwnedPatient(owner);
+        String mobile = normalize(request.getFamilyMobile());
+        String name = requiredText(request.getFamilyDisplayName(), 64);
+        String relationship = requiredText(request.getRelationshipType(), 20);
+        if (!isValidMobile(mobile) || mobile.equals(subject)) throw new BusinessException(400, "FAMILY_MOBILE_INVALID");
+        AppAccount family = appAccountMapper.selectActiveByMobile(DEFAULT_TENANT_ID, mobile);
         LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
-        if (familyAccount == null) {
-            familyAccount = new AppAccount();
-            familyAccount.setMobile(familyMobile);
-            familyAccount.setAccountType("FAMILY");
-            familyAccount.setStatus("ACTIVE");
-            familyAccount.setDisplayName(normalize(request.getFamilyDisplayName()));
-            familyAccount.setLastLoginIp("127.0.0.1");
-            familyAccount.setLastLoginTime(now);
-            applyAuditFields(familyAccount, "app-family");
-            appAccountMapper.insert(familyAccount);
-        } else {
-            if (!"FAMILY".equalsIgnoreCase(familyAccount.getAccountType())) {
-                throw new BusinessException(400, "PATIENT_ACCOUNT_CANNOT_BE_FAMILY");
+        if (family != null) {
+            if (patientMapper.selectByAppAccountId(DEFAULT_TENANT_ID, family.getId()) != null) {
+                throw new BusinessException(409, "FAMILY_HAS_PATIENT_PROFILE");
             }
-            if (StringUtils.hasText(request.getFamilyDisplayName())) {
-                familyAccount.setDisplayName(request.getFamilyDisplayName().trim());
-            }
-            familyAccount.setLastLoginIp("127.0.0.1");
-            familyAccount.setLastLoginTime(now);
-            familyAccount.setUpdater("app-family");
-            familyAccount.setUpdateTime(now);
-            appAccountMapper.updateLoginInfo(familyAccount);
-        }
-
-        List<PatientFamilyBinding> familyBindings = patientFamilyBindingMapper.selectActiveByFamilyAccountId(
-                DEFAULT_TENANT_ID, familyAccount.getId()
-        );
-        if (familyBindings.stream().anyMatch(binding -> !patient.getId().equals(binding.getPatientId()))) {
-            throw new BusinessException(400, "FAMILY_ACCOUNT_ALREADY_BOUND");
-        }
-
-        PatientFamilyBinding existing = patientFamilyBindingMapper.selectActiveBinding(DEFAULT_TENANT_ID, patient.getId(), familyAccount.getId());
-        if (existing == null) {
-            existing = new PatientFamilyBinding();
-            existing.setPatientId(patient.getId());
-            existing.setFamilyAccountId(familyAccount.getId());
-            existing.setRelationshipType(normalize(request.getRelationshipType()));
-            existing.setStatus("ACTIVE");
-            existing.setAuthorizedAt(now);
-            applyAuditFields(existing, "app-family");
-            try {
-                patientFamilyBindingMapper.insert(existing);
-            } catch (DataIntegrityViolationException ex) {
-                throw new BusinessException(409, "FAMILY_ACCOUNT_ALREADY_BOUND");
+            if (!patientFamilyBindingMapper.selectActiveByFamilyAccountId(DEFAULT_TENANT_ID, family.getId()).isEmpty()) {
+                throw new BusinessException(409, "FAMILY_ALREADY_CARING");
             }
         }
-
-        return toFamilyBindingSummary(existing);
+        List<PatientFamilyBinding> open = patientFamilyBindingMapper.selectOpenByPatientId(DEFAULT_TENANT_ID, patient.getId());
+        if (family != null) {
+            Long familyId = family.getId();
+            if (open.stream().anyMatch(b -> familyId.equals(b.getFamilyAccountId()))) {
+                throw new BusinessException(409, "FAMILY_INVITATION_EXISTS");
+            }
+        }
+        if (open.size() >= 2) throw new BusinessException(409, "FAMILY_BINDING_LIMIT_REACHED");
+        if (family == null) {
+            family = new AppAccount();
+            family.setMobile(mobile);
+            family.setAccountType("PATIENT");
+            family.setStatus("ACTIVE");
+            family.setDisplayName(name);
+            applyAuditFields(family, "family-invitation");
+            appAccountMapper.insert(family);
+        }
+        PatientFamilyBinding invitation = new PatientFamilyBinding();
+        invitation.setPatientId(patient.getId());
+        invitation.setFamilyAccountId(family.getId());
+        invitation.setFamilyDisplayName(name);
+        invitation.setRelationshipType(relationship);
+        invitation.setStatus("PENDING");
+        invitation.setInvitedAt(now);
+        invitation.setExpiresAt(now.plusDays(7));
+        applyAuditFields(invitation, "account:" + owner.getId());
+        patientFamilyBindingMapper.insert(invitation);
+        events.publishEvent(new com.medicine.service.notification.CareContextChanged(invitation.getFamilyAccountId(), invitation.getId(), "FAMILY_INVITATION"));
+        return toFamilyBindingSummary(invitation);
     }
 
-    public boolean unbindFamilyBinding(String subject, Long bindingId) {
-        AppAccount ownerAccount = requireAppAccount(subject);
-        if (!"PATIENT".equalsIgnoreCase(ownerAccount.getAccountType())) {
-            throw new BusinessException(400, "BAD_REQUEST");
+    @Transactional
+    public AppFamilyBindingDTO acceptInvitation(String subject, Long id, AcceptFamilyInvitationRequest request) {
+        patientFamilyBindingMapper.lockChanges(DEFAULT_TENANT_ID);
+        AppAccount account = requireAppAccount(subject);
+        PatientFamilyBinding invitation = requireInvitation(account, id);
+        if (patientMapper.selectByAppAccountId(DEFAULT_TENANT_ID, account.getId()) != null) {
+            throw new BusinessException(409, "FAMILY_HAS_PATIENT_PROFILE");
         }
-        Patient patient = requireOwnedPatient(ownerAccount);
-        PatientFamilyBinding binding = patientFamilyBindingMapper.selectByIdAndTenant(DEFAULT_TENANT_ID, bindingId);
-        if (binding == null || !patient.getId().equals(binding.getPatientId()) || !"ACTIVE".equals(binding.getStatus())) {
-            throw new BusinessException(ErrorCode.FAMILY_BINDING_NOT_FOUND.getCode(), ErrorCode.FAMILY_BINDING_NOT_FOUND.getMessage());
+        if (!patientFamilyBindingMapper.selectActiveByFamilyAccountId(DEFAULT_TENANT_ID, account.getId()).isEmpty()) {
+            throw new BusinessException(409, "FAMILY_ALREADY_CARING");
         }
-        LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
-        binding.setStatus("UNBOUND");
-        binding.setUnboundAt(now);
-        binding.setUnboundReason("patient_unbind");
-        binding.setUpdater("app-family");
-        binding.setUpdateTime(now);
-        patientFamilyBindingMapper.updateStatus(binding);
+        Patient patient = patientMapper.selectByIdAndTenant(DEFAULT_TENANT_ID, invitation.getPatientId());
+        if (patient == null || !"BOUND".equals(patient.getBindingStatus())) throw new BusinessException(409, "PATIENT_NOT_BOUND");
+        List<PatientFamilyBinding> open = patientFamilyBindingMapper.selectOpenByPatientId(DEFAULT_TENANT_ID, patient.getId());
+        if (open.size() > 2) throw new BusinessException(409, "FAMILY_BINDING_LIMIT_REACHED");
+        invitation.setFamilyDisplayName(requiredText(request.getFamilyDisplayName(), 64));
+        invitation.setRelationshipType(requiredText(request.getRelationshipType(), 20));
+        invitation.setStatus("ACTIVE");
+        invitation.setAuthorizedAt(LocalDateTime.now(ZoneOffset.UTC));
+        invitation.setUpdater("account:" + account.getId());
+        invitation.setUpdateTime(invitation.getAuthorizedAt());
+        patientFamilyBindingMapper.updateStatus(invitation);
+        patientFamilyBindingMapper.supersedeInvitations(DEFAULT_TENANT_ID, account.getId());
+        account.setAccountType("FAMILY");
+        account.setDisplayName(invitation.getFamilyDisplayName());
+        account.setUpdater("account:" + account.getId());
+        account.setUpdateTime(invitation.getAuthorizedAt());
+        appAccountMapper.updateLoginInfo(account);
+        events.publishEvent(new com.medicine.service.notification.CareContextChanged(account.getId(), id, "CARE_CONTEXT_CHANGED"));
+        if (patient.getAppAccountId() != null) events.publishEvent(new com.medicine.service.notification.CareContextChanged(patient.getAppAccountId(), id, "CARE_CONTEXT_CHANGED"));
+        return toFamilyBindingSummary(invitation);
+    }
+
+    @Transactional
+    public boolean rejectInvitation(String subject, Long id) {
+        patientFamilyBindingMapper.lockChanges(DEFAULT_TENANT_ID);
+        AppAccount account = requireAppAccount(subject);
+        PatientFamilyBinding invitation = requireInvitation(account, id);
+        closeBinding(invitation, "REJECTED", "family_reject", account.getId());
         return true;
+    }
+
+    private PatientFamilyBinding requireInvitation(AppAccount account, Long id) {
+        PatientFamilyBinding invitation = patientFamilyBindingMapper.selectByIdAndTenant(DEFAULT_TENANT_ID, id);
+        if (invitation == null || !account.getId().equals(invitation.getFamilyAccountId())) {
+            throw new BusinessException(404, "FAMILY_INVITATION_NOT_FOUND");
+        }
+        if (!"PENDING".equals(invitation.getStatus()) || invitation.getExpiresAt() == null
+                || !invitation.getExpiresAt().isAfter(LocalDateTime.now(ZoneOffset.UTC))) {
+            throw new BusinessException(409, "FAMILY_INVITATION_EXPIRED_OR_CLOSED");
+        }
+        return invitation;
+    }
+
+    @Transactional
+    public boolean unbindFamilyBinding(String subject, Long bindingId) {
+        patientFamilyBindingMapper.lockChanges(DEFAULT_TENANT_ID);
+        AppAccount account = requireAppAccount(subject);
+        PatientFamilyBinding binding = patientFamilyBindingMapper.selectByIdAndTenant(DEFAULT_TENANT_ID, bindingId);
+        if (binding == null || !("ACTIVE".equals(binding.getStatus()) || "PENDING".equals(binding.getStatus()))) {
+            throw new BusinessException(404, "FAMILY_BINDING_NOT_FOUND");
+        }
+        boolean self = "ACTIVE".equals(binding.getStatus()) && account.getId().equals(binding.getFamilyAccountId());
+        if (!self) {
+            if (!"PATIENT".equalsIgnoreCase(account.getAccountType())) throw new BusinessException(403, "FAMILY_MANAGEMENT_FORBIDDEN");
+            Patient patient = requireOwnedPatient(account);
+            if (!patient.getId().equals(binding.getPatientId())) throw new BusinessException(404, "FAMILY_BINDING_NOT_FOUND");
+        }
+        closeBinding(binding, "ACTIVE".equals(binding.getStatus()) ? "UNBOUND" : "CANCELLED",
+                self ? "family_unbind" : "patient_unbind", account.getId());
+        return true;
+    }
+
+    private void closeBinding(PatientFamilyBinding binding, String status, String reason, Long accountId) {
+        binding.setStatus(status);
+        binding.setUnboundAt(LocalDateTime.now(ZoneOffset.UTC));
+        binding.setUnboundReason(reason);
+        binding.setUpdater("account:" + accountId);
+        binding.setUpdateTime(binding.getUnboundAt());
+        patientFamilyBindingMapper.updateStatus(binding);
+        events.publishEvent(new com.medicine.service.notification.CareContextChanged(binding.getFamilyAccountId(), binding.getId(), "CARE_CONTEXT_CHANGED"));
+        Patient patient = patientMapper.selectByIdAndTenant(DEFAULT_TENANT_ID, binding.getPatientId());
+        if (patient != null && patient.getAppAccountId() != null) {
+            events.publishEvent(new com.medicine.service.notification.CareContextChanged(patient.getAppAccountId(), binding.getId(), "CARE_CONTEXT_CHANGED"));
+        }
+    }
+
+    private String requiredText(String value, int maximum) {
+        String text = normalize(value);
+        if (text.isEmpty() || text.length() > maximum) throw new BusinessException(400, "FAMILY_NAME_OR_RELATIONSHIP_INVALID");
+        return text;
     }
 
     public AccessContext requireAccessContext(String subject) {
         AppAccount appAccount = requireAppAccount(subject);
         Patient patient = resolvePatientForAccount(appAccount);
         if (patient == null) {
-            throw new BusinessException(ErrorCode.PATIENT_BIND_CONFLICT.getCode(), ErrorCode.PATIENT_BIND_CONFLICT.getMessage());
+            throw new BusinessException(403, "PATIENT_ACCESS_REVOKED");
         }
         if ("PENDING".equals(patient.getBindingStatus())) {
             throw new BusinessException(ErrorCode.PATIENT_BIND_REQUIRES_PHARMACIST_CONFIRM.getCode(),
                     ErrorCode.PATIENT_BIND_REQUIRES_PHARMACIST_CONFIRM.getMessage());
         }
         String operatorType = "FAMILY".equalsIgnoreCase(appAccount.getAccountType()) ? "FAMILY" : "PATIENT";
-        return new AccessContext(appAccount, patient, operatorType);
+        PatientFamilyBinding binding = null;
+        if ("FAMILY".equals(operatorType)) {
+            List<PatientFamilyBinding> bindings = org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive()
+                    ? patientFamilyBindingMapper.selectActiveForCare(DEFAULT_TENANT_ID, appAccount.getId())
+                    : patientFamilyBindingMapper.selectActiveByFamilyAccountId(DEFAULT_TENANT_ID, appAccount.getId());
+            if (bindings.size() != 1 || !patient.getId().equals(bindings.get(0).getPatientId())) {
+                throw new BusinessException(403, "PATIENT_ACCESS_REVOKED");
+            }
+            binding = bindings.get(0);
+        }
+        return new AccessContext(appAccount, patient, operatorType, binding);
     }
 
     public AppAccount requireAppAccount(String subject) {
         AppAccount appAccount = appAccountMapper.selectActiveByMobile(DEFAULT_TENANT_ID, subject);
-        if (appAccount == null) {
-            throw new BusinessException(400, "BAD_REQUEST");
+        if (appAccount == null || !"ACTIVE".equals(appAccount.getStatus())) {
+            throw new BusinessException(401, "UNAUTHORIZED");
         }
         return appAccount;
     }
@@ -263,28 +328,25 @@ public class AppPatientService {
         AppFamilyBindingDTO dto = new AppFamilyBindingDTO();
         dto.setId(binding.getId());
         dto.setFamilyAccountId(binding.getFamilyAccountId());
-        AppAccount familyAccount = appAccountMapper.selectByIdAndTenant(DEFAULT_TENANT_ID, binding.getFamilyAccountId());
-        if (familyAccount != null) {
-            dto.setDisplayName(familyAccount.getDisplayName());
-            dto.setMobileMasked(maskMobile(familyAccount.getMobile()));
-        }
+        dto.setPatientId(binding.getPatientId());
+        Patient patient = patientMapper.selectByIdAndTenant(DEFAULT_TENANT_ID, binding.getPatientId());
+        dto.setPatientName(patient == null ? null : patient.getName());
+        dto.setFamilyDisplayName(binding.getFamilyDisplayName());
+        AppAccount family = appAccountMapper.selectByIdAndTenant(DEFAULT_TENANT_ID, binding.getFamilyAccountId());
+        String mobile = family == null ? null : family.getMobile();
+        dto.setFamilyMobileMasked(mobile == null ? null : mobile.replaceAll("(\\d{3})\\d{4}(\\d{4})", "$1****$2"));
+        dto.setInvitedAt(binding.getInvitedAt() == null ? null : binding.getInvitedAt().toInstant(ZoneOffset.UTC).toString());
+        dto.setExpiresAt(binding.getExpiresAt() == null ? null : binding.getExpiresAt().toInstant(ZoneOffset.UTC).toString());
         dto.setRelationshipType(binding.getRelationshipType());
         dto.setStatus(binding.getStatus());
         dto.setAuthorizedAt(binding.getAuthorizedAt() == null ? null : binding.getAuthorizedAt().toInstant(ZoneOffset.UTC).toString());
         return dto;
     }
 
-    private String maskMobile(String mobile) {
-        if (mobile == null || mobile.length() < 7) {
-            return mobile;
-        }
-        return mobile.substring(0, 3) + "****" + mobile.substring(mobile.length() - 4);
-    }
-
     private Patient resolvePatientForAccount(AppAccount appAccount) {
         if ("FAMILY".equalsIgnoreCase(appAccount.getAccountType())) {
             List<PatientFamilyBinding> bindings = patientFamilyBindingMapper.selectActiveByFamilyAccountId(DEFAULT_TENANT_ID, appAccount.getId());
-            if (bindings.isEmpty()) {
+            if (bindings.size() != 1) {
                 return null;
             }
             return patientMapper.selectByIdAndTenant(DEFAULT_TENANT_ID, bindings.get(0).getPatientId());
@@ -342,6 +404,9 @@ public class AppPatientService {
         appAccount.setTenantId(DEFAULT_TENANT_ID);
     }
 
-    public record AccessContext(AppAccount appAccount, Patient patient, String operatorType) {
+    public record AccessContext(AppAccount appAccount, Patient patient, String operatorType, PatientFamilyBinding binding) {
+        public AccessContext(AppAccount account, Patient patient, String operatorType) {
+            this(account, patient, operatorType, null);
+        }
     }
 }

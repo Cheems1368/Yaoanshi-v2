@@ -20,7 +20,7 @@ class AdherenceServiceTest {
     void countsInclusiveSixtyMinuteBoundariesAndKeepsMissingActualInDenominator() {
         LocalDateTime asOf = LocalDateTime.of(2026, 9, 26, 12, 0);
         LocalDateTime scheduled = LocalDateTime.of(2026, 9, 25, 8, 0);
-        when(mapper.selectAdherenceRows(1L, 2L, null, LocalDate.parse("2026-09-20"),
+        when(mapper.selectOnTimeRows(1L, 2L, null, LocalDate.parse("2026-09-20"),
                 LocalDate.parse("2026-09-26"), asOf)).thenReturn(List.of(
                 row(scheduled, scheduled.minusMinutes(60)),
                 row(scheduled, scheduled.plusMinutes(60)),

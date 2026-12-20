@@ -29,6 +29,9 @@ import static org.mockito.Mockito.when;
 @ExtendWith(MockitoExtension.class)
 class AppPatientProfileServiceTest {
 
+    @org.mockito.Mock
+    private com.medicine.service.app.CareOperationService careOperations;
+
     @Mock
     private AppPatientService appPatientService;
 
@@ -46,6 +49,7 @@ class AppPatientProfileServiceTest {
     @BeforeEach
     void setUp() {
         appPatientProfileService = new AppPatientProfileService(
+                careOperations,
                 appPatientService,
                 patientMapper,
                 patientProfileMapper,
@@ -139,15 +143,24 @@ class AppPatientProfileServiceTest {
     }
 
     @Test
-    void shouldCreateUnverifiedProfileWhenNoIdentityVerificationWasSubmitted() {
+    void shouldDefaultNewProfileVerificationToFalse() {
         when(appPatientService.requireAccessContext("13800138000"))
                 .thenReturn(new AppPatientService.AccessContext(appAccount(), patient(), "PATIENT"));
-
         appPatientProfileService.updateProfile("13800138000", new AppPatientProfileUpdateRequest());
+        ArgumentCaptor<PatientProfile> captor = ArgumentCaptor.forClass(PatientProfile.class);
+        verify(patientProfileMapper).upsert(captor.capture());
+        assertThat(captor.getValue().getRealNameVerified()).isFalse();
+    }
 
-        ArgumentCaptor<PatientProfile> profileCaptor = ArgumentCaptor.forClass(PatientProfile.class);
-        verify(patientProfileMapper).upsert(profileCaptor.capture());
-        assertThat(profileCaptor.getValue().getRealNameVerified()).isFalse();
+    @Test
+    void shouldKeepExistingVerificationWhenRequestOmitsIt() {
+        PatientProfile profile = new PatientProfile();
+        profile.setRealNameVerified(true);
+        when(appPatientService.requireAccessContext("13800138000"))
+                .thenReturn(new AppPatientService.AccessContext(appAccount(), patient(), "PATIENT"));
+        when(patientProfileMapper.selectByPatientId(1L, 3001L)).thenReturn(profile);
+        appPatientProfileService.updateProfile("13800138000", new AppPatientProfileUpdateRequest());
+        assertThat(profile.getRealNameVerified()).isTrue();
     }
 
     @Test

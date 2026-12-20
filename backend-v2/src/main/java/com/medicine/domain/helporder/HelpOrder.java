@@ -5,6 +5,30 @@ import com.medicine.domain.common.BaseEntity;
 import java.time.LocalDateTime;
 
 public class HelpOrder extends BaseEntity {
+    private String confirmationHash;
+    public String getConfirmationHash() { return confirmationHash; }
+    public void setConfirmationHash(String confirmationHash) { this.confirmationHash = confirmationHash; }
+
+    private String screeningFailureCode;
+    public String getScreeningFailureCode() { return screeningFailureCode; }
+    public void setScreeningFailureCode(String screeningFailureCode) { this.screeningFailureCode = screeningFailureCode; }
+
+    private String screeningResultJson;
+    public String getScreeningResultJson() { return screeningResultJson; }
+    public void setScreeningResultJson(String screeningResultJson) { this.screeningResultJson = screeningResultJson; }
+
+    private java.time.LocalDateTime screeningCheckedAt;
+    public java.time.LocalDateTime getScreeningCheckedAt() { return screeningCheckedAt; }
+    public void setScreeningCheckedAt(java.time.LocalDateTime screeningCheckedAt) { this.screeningCheckedAt = screeningCheckedAt; }
+
+    private String screeningRiskLevel;
+    public String getScreeningRiskLevel() { return screeningRiskLevel; }
+    public void setScreeningRiskLevel(String screeningRiskLevel) { this.screeningRiskLevel = screeningRiskLevel; }
+
+    private String screeningStatus;
+    public String getScreeningStatus() { return screeningStatus; }
+    public void setScreeningStatus(String screeningStatus) { this.screeningStatus = screeningStatus; }
+
 
     private String orderNo;
     private Long patientId;
@@ -25,6 +49,33 @@ public class HelpOrder extends BaseEntity {
     private String rejectReason;
     private String serviceNotice;
     private String patientName;
+    private Boolean submittedOutsideServiceHours;
+    private LocalDateTime pharmacistResponseDueAt;
+    private LocalDateTime pharmacistFirstRespondedAt;
+    private LocalDateTime doctorResponseDueAt;
+    private LocalDateTime doctorFirstRespondedAt;
+    private String resolutionNote;
+
+    public Boolean getSubmittedOutsideServiceHours() { return submittedOutsideServiceHours; }
+    public void setSubmittedOutsideServiceHours(Boolean value) { submittedOutsideServiceHours = value; }
+    public LocalDateTime getPharmacistResponseDueAt() { return pharmacistResponseDueAt; }
+    public void setPharmacistResponseDueAt(LocalDateTime value) { pharmacistResponseDueAt = value; }
+    public LocalDateTime getPharmacistFirstRespondedAt() { return pharmacistFirstRespondedAt; }
+    public void setPharmacistFirstRespondedAt(LocalDateTime value) { pharmacistFirstRespondedAt = value; }
+    public LocalDateTime getDoctorResponseDueAt() { return doctorResponseDueAt; }
+    public void setDoctorResponseDueAt(LocalDateTime value) { doctorResponseDueAt = value; }
+    public LocalDateTime getDoctorFirstRespondedAt() { return doctorFirstRespondedAt; }
+    public void setDoctorFirstRespondedAt(LocalDateTime value) { doctorFirstRespondedAt = value; }
+    public String getResolutionNote() { return resolutionNote; }
+    public void setResolutionNote(String value) { resolutionNote = value; }
+
+    public boolean isOfflineEmergency() {
+        return Boolean.TRUE.equals(requiresOfflineEmergency);
+    }
+
+    public boolean isTerminal() {
+        return "CLOSED".equals(status) || "REJECTED".equals(status);
+    }
 
     public String getOrderNo() {
         return orderNo;

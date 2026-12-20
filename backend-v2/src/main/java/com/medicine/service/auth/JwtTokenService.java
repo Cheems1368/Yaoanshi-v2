@@ -41,11 +41,11 @@ public class JwtTokenService {
     }
 
     public String generateAccessToken(String subject, String domain, String deviceId, List<String> roles) {
-        return generateToken(subject, domain, "APP", deviceId, null, null, null, roles, null, jwtProperties.getAccessTokenSeconds());
+        return generateToken(subject, domain, "APP", deviceId, null, null, null, roles, null, "access", jwtProperties.getAccessTokenSeconds());
     }
 
     public String generateRefreshToken(String subject, String domain, String deviceId, List<String> roles) {
-        return generateToken(subject, domain, "APP", deviceId, null, null, null, roles, null, jwtProperties.getRefreshTokenSeconds());
+        return generateToken(subject, domain, "APP", deviceId, null, null, null, roles, null, "refresh", jwtProperties.getRefreshTokenSeconds());
     }
 
     public String generateProfessionalAccessToken(
@@ -66,16 +66,22 @@ public class JwtTokenService {
             List<String> roles,
             String effectiveRole
     ) {
+        return generateProfessionalAccessToken(subject, userId, tenantId, displayName, roles, effectiveRole, null);
+    }
+
+    public String generateProfessionalAccessToken(String subject, Long userId, Long tenantId, String displayName,
+                                                   List<String> roles, String effectiveRole, String sessionId) {
         return generateToken(
                 subject,
                 "admin",
                 "PROFESSIONAL",
-                null,
+                sessionId,
                 userId,
                 tenantId,
                 displayName,
                 roles,
                 effectiveRole,
+                "access",
                 jwtProperties.getAccessTokenSeconds()
         );
     }
@@ -98,16 +104,22 @@ public class JwtTokenService {
             List<String> roles,
             String effectiveRole
     ) {
+        return generateProfessionalRefreshToken(subject, userId, tenantId, displayName, roles, effectiveRole, null);
+    }
+
+    public String generateProfessionalRefreshToken(String subject, Long userId, Long tenantId, String displayName,
+                                                    List<String> roles, String effectiveRole, String sessionId) {
         return generateToken(
                 subject,
                 "admin",
                 "PROFESSIONAL",
-                null,
+                sessionId,
                 userId,
                 tenantId,
                 displayName,
                 roles,
                 effectiveRole,
+                "refresh",
                 jwtProperties.getRefreshTokenSeconds()
         );
     }
@@ -136,6 +148,7 @@ public class JwtTokenService {
             claims.setSubject((String) payload.get("sub"));
             claims.setIssuer((String) payload.get("iss"));
             claims.setDomain((String) payload.get("domain"));
+            claims.setPurpose((String) payload.get("purpose"));
             claims.setAccountType((String) payload.getOrDefault("accountType", "APP"));
             claims.setDeviceId((String) payload.get("deviceId"));
             claims.setJti((String) payload.get("jti"));
@@ -151,6 +164,15 @@ public class JwtTokenService {
         } catch (Exception ex) {
             return null;
         }
+    }
+
+    public JwtClaims parseAccessToken(String token) {
+        JwtClaims claims = parse(token);
+        if (claims != null && "access".equals(claims.getPurpose())
+                && (claims.isApp() || (claims.isProfessional() && "admin".equalsIgnoreCase(claims.getDomain())))) {
+            return claims;
+        }
+        return null;
     }
 
     private JwtClaims parseProfessionalAccessToken(String token) {
@@ -170,6 +192,7 @@ public class JwtTokenService {
         claims.setSubject(systemUser.getUsername());
         claims.setIssuer("legacy-oauth2");
         claims.setDomain("admin");
+        claims.setPurpose("access");
         claims.setAccountType("PROFESSIONAL");
         claims.setUserId(systemUser.getId());
         claims.setTenantId(tokenRecord.getTenantId());
@@ -196,6 +219,7 @@ public class JwtTokenService {
             String displayName,
             List<String> roles,
             String effectiveRole,
+            String purpose,
             long ttlSeconds
     ) {
         try {
@@ -206,6 +230,7 @@ public class JwtTokenService {
             payload.put("sub", subject);
             payload.put("domain", domain);
             payload.put("accountType", accountType);
+            payload.put("purpose", purpose);
             if (deviceId != null) {
                 payload.put("deviceId", deviceId);
             }

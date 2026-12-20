@@ -30,7 +30,7 @@ public class AdherenceService {
     }
 
     public Summary summarizeRange(Long tenantId, Long patientId, Long planId, LocalDate start, LocalDate end, LocalDateTime asOf) {
-        List<AdherenceDoseRow> rows = taskMapper.selectAdherenceRows(tenantId, patientId, planId, start, end, asOf);
+        List<AdherenceDoseRow> rows = taskMapper.selectOnTimeRows(tenantId, patientId, planId, start, end, asOf);
         long onTime = 0, early = 0, completed = 0, pendingWindow = 0;
         for (AdherenceDoseRow row : rows) {
             if ("COMPLETED".equals(row.getStatus())) completed++;

@@ -13,18 +13,30 @@ import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.LocalDateTime;
+import java.time.ZoneOffset;
 import java.util.Map;
 import java.util.Set;
 
 @Service
 public class NotificationDispatchService {
 
+    private static final Logger LOGGER = LoggerFactory.getLogger(NotificationDispatchService.class);
+
     private static final Set<String> ADMIN_REALTIME_BUSINESS_TYPES = Set.of(
             "HELP_ORDER_SUBMITTED",
             "NEW_MEDICATION_REVIEW",
             "HELP_ORDER_PATIENT_REPLY",
+            "HELP_ORDER_DOCTOR_DECISION",
             "HELP_ORDER_ESCALATED",
             "HELP_ORDER_REPLY",
             "HELP_ORDER_CLOSED"
@@ -36,8 +48,10 @@ public class NotificationDispatchService {
             "HELP_ORDER_ESCALATED",
             "HELP_ORDER_REJECTED",
             "HELP_ORDER_CLOSED",
+            "HELP_ORDER_EMERGENCY_ARCHIVED",
             "SELF_MEDICATION_ACKNOWLEDGED",
-            "SELF_MEDICATION_REJECTED"
+            "SELF_MEDICATION_REJECTED",
+            "MEDICATION_STATE_CHANGED"
     );
 
     private final NotificationLogMapper notificationLogMapper;
@@ -47,6 +61,7 @@ public class NotificationDispatchService {
     private final AdminNotificationRealtimeService adminRealtimeService;
     private final AppNotificationRealtimeService appRealtimeService;
     private final ObjectMapper objectMapper;
+    private final TransactionTemplate deliveryTransaction;
 
     public NotificationDispatchService(
             NotificationLogMapper notificationLogMapper,
@@ -64,6 +79,20 @@ public class NotificationDispatchService {
         this.adminRealtimeService = adminRealtimeService;
         this.appRealtimeService = appRealtimeService;
         this.objectMapper = objectMapper;
+        this.deliveryTransaction = new TransactionTemplate(transactionManager);
+        this.deliveryTransaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+    }
+
+    public record NewReview(Long tenantId, Long pharmacistId, Long orderId, String orderNo,
+                            Long patientId, int drugCount, LocalDateTime now) {}
+
+    @org.springframework.transaction.event.TransactionalEventListener
+    @org.springframework.transaction.annotation.Transactional(
+            propagation = org.springframework.transaction.annotation.Propagation.REQUIRES_NEW)
+    public void notifyReview(NewReview review) {
+        createAndDispatch(review.tenantId(), "app-self-report", "PHARMACIST", review.pharmacistId(),
+                "NEW_MEDICATION_REVIEW", review.orderId(), Map.of("orderNo", review.orderNo(),
+                        "patientId", review.patientId(), "drugCount", review.drugCount()), review.now());
     }
 
     @Transactional
@@ -172,14 +201,14 @@ public class NotificationDispatchService {
                 && ADMIN_REALTIME_BUSINESS_TYPES.contains(businessType)) {
             return "WEBSOCKET";
         }
-        if ("PATIENT".equals(targetType) && APP_REALTIME_BUSINESS_TYPES.contains(businessType)) {
+        if ("APP_ACCOUNT".equals(targetType) || ("PATIENT".equals(targetType) && APP_REALTIME_BUSINESS_TYPES.contains(businessType))) {
             return "WEBSOCKET";
         }
         return "IN_APP";
     }
 
     private DispatchResult dispatchRealtime(NotificationLog log) {
-        if ("PATIENT".equals(log.getTargetType())) {
+        if ("PATIENT".equals(log.getTargetType()) || "APP_ACCOUNT".equals(log.getTargetType())) {
             return appRealtimeService.dispatch(log);
         }
         return adminRealtimeService.dispatch(log);

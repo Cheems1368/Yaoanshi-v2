@@ -58,7 +58,7 @@ public class AdminAuthController {
             @RequestHeader(value = "tenant-id", required = false) Long tenantId,
             HttpServletResponse response
     ) {
-        TokenPair tokenPair = adminAuthService.login(request.getUsername(), request.getPassword(), request.getRole(), tenantId);
+        TokenPair tokenPair = adminAuthService.loginSession(request.getUsername(), request.getPassword(), request.getRole(), tenantId);
         refreshCookieManager.writeAdminCookie(response, tokenPair.getRefreshToken());
         refreshCookieManager.applyNoStore(response);
         return CommonResult.ok(SessionTokenDTO.from(tokenPair));

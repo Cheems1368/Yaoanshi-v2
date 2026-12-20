@@ -78,11 +78,13 @@ public class AdminMedicationPlanController {
     @GetMapping("/{id}/adherence-report")
     public CommonResult<String> getAdherenceReport(
             @PathVariable("id") Long id,
+            @RequestParam(value = "days", required = false) String days,
             @RequestParam(value = "dateFrom", required = false) String dateFrom,
             @RequestParam(value = "dateTo", required = false) String dateTo,
             Authentication authentication
     ) {
-        return CommonResult.ok(adminMedicationPlanService.buildAdherenceReport((JwtClaims) authentication.getDetails(), id, dateFrom, dateTo));
+        return CommonResult.ok(adminMedicationPlanService.buildAdherenceReport(
+                (JwtClaims) authentication.getDetails(), id, days, dateFrom, dateTo));
     }
 
     @GetMapping("/{id}/ddi-check")

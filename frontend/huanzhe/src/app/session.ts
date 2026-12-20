@@ -9,6 +9,8 @@ let accountSubjectMemory = ''
 let accountTypeMemory = ''
 let authStatus: 'unknown' | 'authenticated' | 'offline' | 'anonymous' = 'unknown'
 let sessionGeneration = 0
+let careGeneration = 0
+let careBindingId: number | null = null
 
 const getSessionStorage = () => (typeof window !== 'undefined' ? window.sessionStorage : null)
 
@@ -57,6 +59,12 @@ export const patientSession = {
     sessionGeneration += 1
   },
 
+  getCareGeneration() { return careGeneration },
+  getCareBindingId() { return careBindingId },
+  setCareContext(bindingId: number | null) {
+    careGeneration++
+    careBindingId = bindingId
+  },
   getAccessToken(): string | null {
     return accessTokenMemory || null
   },
@@ -73,6 +81,7 @@ export const patientSession = {
     accountSubjectMemory = nextSubject
     if (identity.accountType) accountTypeMemory = identity.accountType
     authStatus = accessTokenMemory ? 'authenticated' : authStatus
+    window.dispatchEvent(new Event('patient-session-changed'))
     if (accessTokenMemory && typeof window !== 'undefined') window.dispatchEvent(new Event('patient-session-authenticated'))
   },
 
@@ -106,6 +115,9 @@ export const patientSession = {
     accessTokenMemory = ''
     accountSubjectMemory = ''
     accountTypeMemory = ''
+    this.clearGateState()
+    this.setCareContext(null)
+    window.dispatchEvent(new Event('patient-session-changed'))
     if (typeof window !== 'undefined') window.dispatchEvent(new Event('patient-session-anonymous'))
   },
 
@@ -115,6 +127,9 @@ export const patientSession = {
     accessTokenMemory = ''
     accountSubjectMemory = ''
     accountTypeMemory = ''
+    this.clearGateState()
+    this.setCareContext(null)
+    window.dispatchEvent(new Event('patient-session-changed'))
     if (typeof window !== 'undefined') window.dispatchEvent(new Event('patient-session-expired'))
   },
 
@@ -135,6 +150,7 @@ export const patientSession = {
         version?: number
         accountSubject?: string
         accountType?: string
+        careBindingId?: number
         expiresAt?: number
         tasksExpiresAt?: number
         tasks?: unknown[]
@@ -167,6 +183,7 @@ export const patientSession = {
       accountSubjectMemory = parsed.accountSubject
       sessionGeneration += 1
       this.setAccountType(parsed.accountType ?? '')
+      this.setCareContext(parsed.careBindingId ?? null)
       authStatus = 'offline'
       return true
     } catch {
@@ -215,8 +232,16 @@ export const patientSession = {
   },
 
   clearAuthState() {
-    this.markAnonymous()
     this.clearMobile()
+    this.markAnonymous()
+  },
+
+  startLogin() {
+    sessionGeneration++
+    accessTokenMemory = ''
+    authStatus = 'anonymous'
+    this.clearGateState()
+    window.dispatchEvent(new Event('patient-session-changed'))
   },
 
   setBindingStatus(isBound: boolean) {

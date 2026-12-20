@@ -3,7 +3,7 @@
     <ion-header>
       <ion-toolbar>
         <ion-title>用药</ion-title>
-        <ion-button slot="end" fill="clear" @click="reminderState.settingsOpen = true">提醒设置</ion-button>
+        <ion-buttons slot="end"><ion-button @click="settingsState.settingsOpen = true">提醒设置<span v-if="reminderState.cache.pending.length">（{{ reminderState.cache.pending.length }}）</span></ion-button></ion-buttons>
       </ion-toolbar>
       <ion-toolbar>
         <ion-segment v-model="activeSegment" class="med-segment">
@@ -175,10 +175,10 @@
 </template>
 
 <script setup lang="ts">
-import { reminderState } from '@/modules/patient/reminders/service'
 import {
   IonBadge,
   IonButton,
+  IonButtons,
   IonCard,
   IonCardContent,
   IonCardHeader,
@@ -198,7 +198,11 @@ import {
   IonToolbar,
   onIonViewWillEnter
 } from '@ionic/vue'
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
+import { usesNativePatientSession } from '@/utils/patientNative'
+import { reminderState as patientReminders } from '@/modules/patient/reminders/patientService'
+import { reminderState } from '@/modules/patient/reminders/service'
+import { beijingDate, checkinConflictMessage } from '@/modules/patient/reminders/model'
 import {
   appAuthService,
   medicationService,
@@ -221,6 +225,8 @@ import {
 const activeSegment = ref<'reminder' | 'record'>('reminder')
 
 // ── Reminder state ──────────────────────────────────────────────────────────
+const settingsState = computed(() => usesNativePatientSession() && currentAccountType.value !== 'FAMILY' ? patientReminders : reminderState)
+const currentPatientId = ref<number | null>(null)
 const reminderLoading = ref(false)
 const activePlan = ref<MedicationPlanDTO | null>(null)
 const tasks = ref<DoseTaskDTO[]>([])
@@ -251,9 +257,10 @@ const loadTasks = async () => {
     if (!expectedAccountSubject || patientSession.getAccountSubject() !== expectedAccountSubject
       || expectedRequestEpoch !== taskRequestEpoch) return
     activePlan.value = planRes.data ?? null
-    const today = new Date().toLocaleDateString('sv-SE')
+    const today = beijingDate()
     tasks.value = taskRes.tasks.filter((task) => task.taskDate === today)
     offlineMode.value = taskRes.offline
+    currentPatientId.value = accountRes.data?.patient?.id ?? null
     const accountType = String((accountRes.data as any)?.accountType || '').toUpperCase()
     if (accountType) {
       currentAccountType.value = accountType
@@ -293,19 +300,27 @@ const saveResult = async (task: DoseTaskDTO, result: 'TAKEN' | 'MISSED' | 'SKIPP
     }
     showMessage(result === 'TAKEN' ? '已记录为已服药' : result === 'SKIPPED' ? '已记录为跳过' : '已记录为漏服')
     await loadTasks()
-  } catch {
-    showMessage('提交失败')
+  } catch (error) {
+    const conflict = checkinConflictMessage(error)
+    showMessage(conflict || '提交失败')
+    if (conflict) await loadAll()
   } finally {
     submittingTaskId.value = null
   }
 }
+
+watch(() => reminderState.cache.window, cached => {
+  if (!cached || cached.patientId !== currentPatientId.value) return
+  tasks.value = cached.tasks.filter(task => task.taskDate === beijingDate())
+  if (cached.planId !== activePlan.value?.id) void loadTasks()
+})
 
 const formatTime = (value?: string | null) => {
   if (!value) return '--:--'
   const date = new Date(value)
   return Number.isNaN(date.getTime())
     ? value
-    : date.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })
+    : date.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: 'Asia/Shanghai' })
 }
 
 const statusText = (status: string) =>
@@ -332,7 +347,7 @@ const reminderNotice = (task: DoseTaskDTO) => {
       return `已超过 ${formatOverdue(task.overdueMinutes)}，需要你协助记录`
     }
     if (currentAccountType.value === 'PATIENT') {
-      return `已超过 ${formatOverdue(task.overdueMinutes)}，已提醒家属协助`
+      return `已超过 ${formatOverdue(task.overdueMinutes)}，待家属协助记录`
     }
     return `已超过 ${formatOverdue(task.overdueMinutes)}，请尽快处理`
   }
@@ -400,8 +415,11 @@ const correctRecord = async (record: CheckinRecordDTO, result: 'TAKEN' | 'MISSED
     }
     showMessage(result === 'TAKEN' ? '已更正为已服药' : result === 'SKIPPED' ? '已更正为跳过' : '已更正为漏服')
     await loadRecords()
-  } catch {
-    if (patientSession.getAccountSubject() === expectedAccountSubject) showMessage('更正失败')
+  } catch (error) {
+    if (patientSession.getAccountSubject() !== expectedAccountSubject) return
+    const conflict = checkinConflictMessage(error)
+    showMessage(conflict || '更正失败')
+    if (conflict) await loadAll()
   } finally {
     if (patientSession.getAccountSubject() === expectedAccountSubject) correctingRecordId.value = null
   }
@@ -410,7 +428,7 @@ const correctRecord = async (record: CheckinRecordDTO, result: 'TAKEN' | 'MISSED
 const formatDateTime = (value?: string | null) => {
   if (!value) return '--'
   const date = new Date(value)
-  return Number.isNaN(date.getTime()) ? value : date.toLocaleString('zh-CN', { hour12: false })
+  return Number.isNaN(date.getTime()) ? value : date.toLocaleString('zh-CN', { hourCycle: 'h23', timeZone: 'Asia/Shanghai' })
 }
 
 const resultText = (result: string) =>

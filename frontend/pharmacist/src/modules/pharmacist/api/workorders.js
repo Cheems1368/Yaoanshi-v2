@@ -62,6 +62,14 @@ export function closeWorkOrder(id, data) {
   })
 }
 
+export function archiveEmergencyWorkOrder(id) {
+  return request({
+    baseURL: backendV2BaseUrl,
+    url: `/admin-api/help-orders/${id}/emergency-archive`,
+    method: 'post'
+  })
+}
+
 export function rejectWorkOrder(id, data) {
   return request({
     baseURL: backendV2BaseUrl,
@@ -110,5 +118,13 @@ export function markSelfReportedMedicationTransferred(workOrderId, srmId, planIt
     url: `/admin-api/help-orders/${workOrderId}/self-reported-medications/${srmId}/mark-transferred`,
     method: 'post',
     params: { planItemId }
+  })
+}
+
+export function rescreenSelfReport(id) {
+  return request({
+    baseURL: backendV2BaseUrl,
+    url: `/admin-api/help-orders/${id}/self-reported-medications/rescreen`,
+    method: 'post'
   })
 }

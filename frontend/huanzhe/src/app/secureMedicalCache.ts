@@ -1,9 +1,9 @@
 import { Capacitor, registerPlugin } from '@capacitor/core'
 
 interface SecureMedicalCachePlugin {
-  read(): Promise<{ value: string }>
-  write(options: { value: string }): Promise<void>
-  clear(): Promise<void>
+  read(options?: { reminderKey: string }): Promise<{ value: string }>
+  write(options: { value: string; reminderKey?: string }): Promise<void>
+  clear(options?: { reminderKey: string }): Promise<void>
 }
 
 export const secureMedicalCache = registerPlugin<SecureMedicalCachePlugin>('SecureMedicalCache')

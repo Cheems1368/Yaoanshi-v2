@@ -48,6 +48,13 @@ import static org.mockito.Mockito.when;
 @ExtendWith(MockitoExtension.class)
 class AdminHelpOrderServiceTest {
 
+    @org.mockito.Mock
+    private com.medicine.service.app.CareOperationService careOperations;
+    @Mock private com.medicine.service.app.SelfReportScreening screening;
+    @Mock private com.medicine.repository.medication.MedicationPlanMapper medicationPlanMapper;
+    @Mock private com.medicine.repository.medication.MedicationPlanItemMapper medicationPlanItemMapper;
+    @Mock private com.medicine.repository.medication.SelfReportedMedicationMapper selfReportedMedicationMapper;
+
     @Mock
     private HelpOrderMapper helpOrderMapper;
 
@@ -120,6 +127,48 @@ class AdminHelpOrderServiceTest {
                 .hasMessage("HELP_ORDER_PERMISSION_DENIED");
 
         verify(helpOrderMapper, never()).updateState(any(HelpOrder.class));
+    }
+
+    @Test
+    void assignedSubmittedOrderIsNotVisibleToOtherPharmacists() {
+        JwtClaims claims = pharmacistClaims();
+        when(professionalIdentityService.isPharmacist(claims)).thenReturn(true);
+        when(professionalIdentityService.getOrCreatePharmacistProfile(claims)).thenReturn(pharmacist(1L));
+        when(helpOrderMapper.selectById(1L, 501L)).thenReturn(helpOrder("SUBMITTED", 2L, null, null, null));
+
+        assertThatThrownBy(() -> adminHelpOrderService.getDetail(claims, 501L))
+                .isInstanceOf(BusinessException.class)
+                .hasMessage("HELP_ORDER_PERMISSION_DENIED");
+        assertThatThrownBy(() -> adminHelpOrderService.claim(claims, 501L))
+                .isInstanceOf(BusinessException.class)
+                .hasMessage("HELP_ORDER_PERMISSION_DENIED");
+        verify(helpOrderMapper, never()).updateState(any(HelpOrder.class));
+    }
+
+    @Test
+    void shouldNotCountClaimAsFirstResponse() {
+        JwtClaims claims = pharmacistClaims();
+        when(professionalIdentityService.isPharmacist(claims)).thenReturn(true);
+        when(professionalIdentityService.getOrCreatePharmacistProfile(claims)).thenReturn(pharmacist(1L));
+        HelpOrder order = helpOrder("SUBMITTED", null, null, null, null);
+        when(helpOrderMapper.selectById(1L, 801L)).thenReturn(order);
+
+        adminHelpOrderService.claim(claims, 801L);
+
+        assertThat(order.getFirstRespondedAt()).isNull();
+    }
+
+    @Test
+    void shouldRejectClaimForOfflineEmergency() {
+        JwtClaims claims = pharmacistClaims();
+        when(professionalIdentityService.getOrCreatePharmacistProfile(claims)).thenReturn(pharmacist(1L));
+        HelpOrder order = helpOrder("SUBMITTED", null, null, null, null);
+        order.setRequiresOfflineEmergency(true);
+        when(helpOrderMapper.selectById(1L, 801L)).thenReturn(order);
+
+        assertThatThrownBy(() -> adminHelpOrderService.claim(claims, 801L))
+                .isInstanceOf(BusinessException.class)
+                .hasMessage("HELP_ORDER_OFFLINE_EMERGENCY");
     }
 
     @Test
@@ -271,8 +320,12 @@ class AdminHelpOrderServiceTest {
 
         HelpOrderDTO result = adminHelpOrderService.doctorDecision(claims, 802L, request);
 
+        var lockOrder = org.mockito.Mockito.inOrder(helpOrderMapper);
+        lockOrder.verify(helpOrderMapper).lockOrder(1L, 802L);
+        lockOrder.verify(helpOrderMapper, org.mockito.Mockito.calls(1)).selectById(1L, 802L);
         assertThat(result.getStatus()).isEqualTo("CLOSED");
-        assertThat(result.getServiceNotice()).isEqualTo(request.getContent());
+        assertThat(result.getResolutionNote()).isEqualTo(request.getContent());
+        assertThat(result.getServiceNotice()).isNull();
         assertThat(result.getPatientContext().getName()).isEqualTo("Test Patient");
         assertThat(result.getPatientContext().getCurrentMedicationSummary()).isEqualTo("阿司匹林 100mg qd");
 
@@ -283,7 +336,7 @@ class AdminHelpOrderServiceTest {
         assertThat(orderCaptor.getValue().getCurrentHandlerId()).isEqualTo(11L);
         assertThat(orderCaptor.getValue().getAssignedDoctorId()).isEqualTo(11L);
         assertThat(orderCaptor.getValue().getClosedAt()).isNotNull();
-        assertThat(orderCaptor.getValue().getServiceNotice()).isEqualTo(request.getContent());
+        assertThat(orderCaptor.getValue().getResolutionNote()).isEqualTo(request.getContent());
 
         ArgumentCaptor<HelpOrderEvent> eventCaptor = ArgumentCaptor.forClass(HelpOrderEvent.class);
         verify(helpOrderEventMapper).insert(eventCaptor.capture());
@@ -382,13 +435,43 @@ class AdminHelpOrderServiceTest {
         when(professionalIdentityService.isPharmacist(claims)).thenReturn(false);
         when(professionalIdentityService.isDoctor(claims)).thenReturn(true);
         when(professionalIdentityService.getOrCreateDoctorProfile(claims)).thenReturn(doctor(11L));
-        when(helpOrderMapper.selectById(1L, 806L)).thenReturn(helpOrder("WAITING_DOCTOR", 1L, "DOCTOR", 12L, 12L));
+        when(helpOrderMapper.selectById(1L, 806L)).thenReturn(helpOrder("WAITING_DOCTOR", 1L, "DOCTOR", 11L, 12L));
 
         assertThatThrownBy(() -> adminHelpOrderService.doctorDecision(claims, 806L, request))
                 .isInstanceOf(BusinessException.class)
                 .hasMessage("HELP_ORDER_PERMISSION_DENIED");
 
         verify(helpOrderMapper, never()).updateState(any(HelpOrder.class));
+    }
+
+    @Test
+    void shouldShowCurrentPlanAndPendingSelfReportsWithStoredRiskCards() {
+        JwtClaims claims = pharmacistClaims();
+        HelpOrder order = helpOrder("PHARMACIST_IN_PROGRESS", 1L, "PHARMACIST", 1L, null);
+        order.setCategory("NEW_MEDICATION_REVIEW");
+        when(professionalIdentityService.isPharmacist(claims)).thenReturn(true);
+        when(professionalIdentityService.getOrCreatePharmacistProfile(claims)).thenReturn(pharmacist(1L));
+        when(helpOrderMapper.selectById(1L, 801L)).thenReturn(order);
+        when(patientMapper.selectByIdAndTenant(1L, 301L)).thenReturn(patient());
+        var plan = new com.medicine.domain.medication.MedicationPlan(); plan.setId(91L);
+        when(medicationPlanMapper.selectActiveByPatientId(1L, 301L)).thenReturn(plan);
+        var item = new com.medicine.domain.medication.MedicationPlanItem(); item.setId(11L); item.setDrugName("Plan A"); item.setDosage("test-dose"); item.setFrequencyCode("QD");
+        when(medicationPlanItemMapper.selectByPlanId(1L, 91L)).thenReturn(List.of(item));
+        var pending = new com.medicine.domain.medication.SelfReportedMedication(); pending.setId(12L); pending.setDrugName("Report B"); pending.setStatus("PENDING");
+        var stopped = new com.medicine.domain.medication.SelfReportedMedication(); stopped.setId(13L); stopped.setDrugName("Stopped C"); stopped.setStatus("STOPPED");
+        var transferred = new com.medicine.domain.medication.SelfReportedMedication(); transferred.setId(14L); transferred.setDrugName("Plan A"); transferred.setStatus("TRANSFERRED");
+        when(selfReportedMedicationMapper.selectByPatientId(1L, 301L)).thenReturn(List.of(pending, stopped, transferred));
+        var card = new com.medicine.api.dto.ddi.AdminDdiRiskCardDTO();
+        card.setSeverity("HIGH");
+        order.setScreeningCheckedAt(java.time.LocalDateTime.now());
+        when(screening.cards(order)).thenReturn(List.of(card));
+        var result = adminHelpOrderService.getDetail(claims, 801L).getPatientContext();
+        assertThat(result.getActivePlanItems()).hasSize(1);
+        assertThat(result.getActivePlanItems().get(0).frequencyCode()).isEqualTo("QD");
+        assertThat(result.getSelfReportedMedications()).hasSize(1);
+        assertThat(result.getSelfReportedMedications().get(0).status()).isEqualTo("PENDING");
+        assertThat(result.getMedicationRiskCards().get(0).getSeverity()).isEqualTo("HIGH");
+        assertThat(result.getMedicationRiskCheckedAt()).isNotBlank();
     }
 
     private JwtClaims pharmacistClaims() {

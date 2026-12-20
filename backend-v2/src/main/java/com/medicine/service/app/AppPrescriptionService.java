@@ -16,14 +16,15 @@ import com.medicine.domain.prescription.PrescriptionAttachment;
 import com.medicine.domain.prescription.PrescriptionItem;
 import com.medicine.domain.prescription.PrescriptionOcrRecord;
 import com.medicine.repository.file.FileAssetMapper;
-import com.medicine.repository.identity.AppAccountMapper;
-import com.medicine.repository.identity.PatientMapper;
+import com.medicine.service.auth.AppPatientService;
 import com.medicine.repository.prescription.PrescriptionAttachmentMapper;
 import com.medicine.repository.prescription.PrescriptionItemMapper;
 import com.medicine.repository.prescription.PrescriptionMapper;
 import com.medicine.repository.prescription.PrescriptionOcrRecordMapper;
 import com.medicine.service.ocr.OcrService;
 import com.medicine.service.storage.S3CompatibleObjectStorage;
+import com.medicine.service.storage.AttachmentDownloadPath;
+import com.medicine.service.storage.AttachmentUploadKey;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -41,14 +42,14 @@ import java.util.Set;
 @Service
 public class AppPrescriptionService {
 
+    private final CareOperationService careOperations;
+
     private static final Logger log = LoggerFactory.getLogger(AppPrescriptionService.class);
 
-    private static final long DEFAULT_TENANT_ID = 1L;
-    private static final long MAX_SIZE_BYTES = 10L * 1024L * 1024L;
+    private static final int MAX_SIZE_BYTES = 10 * 1024 * 1024;
     private static final Set<String> ALLOWED_CONTENT_TYPES = Set.of("image/jpeg", "image/png", "image/webp");
 
-    private final AppAccountMapper appAccountMapper;
-    private final PatientMapper patientMapper;
+    private final AppPatientService appPatientService;
     private final FileAssetMapper fileAssetMapper;
     private final PrescriptionMapper prescriptionMapper;
     private final PrescriptionAttachmentMapper prescriptionAttachmentMapper;
@@ -60,8 +61,8 @@ public class AppPrescriptionService {
     private final ObjectMapper objectMapper;
 
     public AppPrescriptionService(
-            AppAccountMapper appAccountMapper,
-            PatientMapper patientMapper,
+            CareOperationService careOperations,
+            AppPatientService appPatientService,
             FileAssetMapper fileAssetMapper,
             PrescriptionMapper prescriptionMapper,
             PrescriptionAttachmentMapper prescriptionAttachmentMapper,
@@ -72,8 +73,8 @@ public class AppPrescriptionService {
             OcrService ocrService,
             ObjectMapper objectMapper
     ) {
-        this.appAccountMapper = appAccountMapper;
-        this.patientMapper = patientMapper;
+        this.careOperations = careOperations;
+        this.appPatientService = appPatientService;
         this.fileAssetMapper = fileAssetMapper;
         this.prescriptionMapper = prescriptionMapper;
         this.prescriptionAttachmentMapper = prescriptionAttachmentMapper;
@@ -86,17 +87,19 @@ public class AppPrescriptionService {
     }
 
     public PageResult<PrescriptionDTO> getPrescriptions(String subject, String status, int pageNo, int pageSize) {
-        Patient patient = requireBoundPatient(subject);
+        AppPatientService.AccessContext context = appPatientService.requireAccessContext(subject);
+        Patient patient = context.patient();
+        Long tenantId = patient.getTenantId();
         int normalizedPageNo = Math.max(pageNo, 1);
         int normalizedPageSize = Math.min(Math.max(pageSize, 1), 50);
         int offset = (normalizedPageNo - 1) * normalizedPageSize;
         String normalizedStatus = normalize(status);
         List<PrescriptionDTO> list = prescriptionMapper
-                .searchForPatient(DEFAULT_TENANT_ID, patient.getId(), normalizedStatus, offset, normalizedPageSize)
+                .searchForPatient(tenantId, patient.getId(), normalizedStatus, offset, normalizedPageSize)
                 .stream()
-                .map(this::toSummaryDto)
+                .map(prescription -> toSummaryDto(prescription, context))
                 .toList();
-        long total = prescriptionMapper.countForPatient(DEFAULT_TENANT_ID, patient.getId(), normalizedStatus);
+        long total = prescriptionMapper.countForPatient(tenantId, patient.getId(), normalizedStatus);
         return new PageResult<>(normalizedPageNo, normalizedPageSize, total, list);
     }
 
@@ -114,22 +117,31 @@ public class AppPrescriptionService {
             throw new BusinessException(ErrorCode.FILE_UPLOAD_TOO_LARGE.getCode(), ErrorCode.FILE_UPLOAD_TOO_LARGE.getMessage());
         }
 
-        AppAccount account = requireAccount(subject);
-        Patient patient = requireBoundPatient(account);
-
+        AppPatientService.AccessContext context = appPatientService.requireAccessContext(subject);
+        AppAccount account = context.appAccount();
+        Patient patient = context.patient();
+        Long tenantId = patient.getTenantId();
+        String objectKey = StringUtils.hasText(request.getObjectKey()) ? request.getObjectKey().trim() : null;
         LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
         FileAsset fileAsset = request.getFileAssetId() == null
-                ? fileAssetMapper.selectByObjectKeyAndTenant(DEFAULT_TENANT_ID, request.getObjectKey().trim())
-                : fileAssetMapper.selectByIdAndTenant(DEFAULT_TENANT_ID, request.getFileAssetId());
+                ? fileAssetMapper.selectByObjectKeyAndTenant(tenantId, objectKey)
+                : fileAssetMapper.selectByIdAndTenant(tenantId, request.getFileAssetId());
+        if (objectKey == null && fileAsset != null) objectKey = fileAsset.getObjectKey();
+        if (objectKey == null || !AttachmentUploadKey.belongsToCareContext(context, "PRESCRIPTION", objectKey)) {
+            throw new BusinessException(400, "FILE_ASSET_INVALID");
+        }
+        if (fileAsset == null || objectKey.contains("/owned/")) {
+            AttachmentUploadKey.requireOwned(context, "PRESCRIPTION", objectKey);
+        }
         if (fileAsset != null) {
-            if (!account.getId().equals(fileAsset.getUploadedById())
+            if (!objectKey.equals(fileAsset.getObjectKey()) || !account.getId().equals(fileAsset.getUploadedById())
                     || !"PRESCRIPTION".equals(fileAsset.getBusinessType()) || !"PRESIGNED".equals(fileAsset.getScanStatus())
                     || !request.getOriginalFilename().trim().equals(fileAsset.getOriginalFilename())
                     || !contentType.equals(fileAsset.getMimeType()) || !request.getSizeBytes().equals(fileAsset.getSizeBytes())) {
                 throw new BusinessException(400, "FILE_ASSET_INVALID");
             }
             fileAsset.setSha256(StringUtils.hasText(request.getSha256()) ? request.getSha256().trim() : null);
-            fileAsset.setPublicUrl(objectStorage.createPresignedDownloadUrl(fileAsset.getObjectKey()));
+            objectStorage.requireUploadedSize(objectKey, request.getSizeBytes());
             fileAsset.setScanStatus("PENDING");
             fileAsset.setUpdater("app-prescription");
             fileAsset.setUpdateTime(now);
@@ -137,7 +149,7 @@ public class AppPrescriptionService {
                 throw new BusinessException(409, "FILE_ASSET_REGISTRATION_CONFLICT");
             }
         } else {
-            if (request.getFileAssetId() != null || !request.getObjectKey().trim().startsWith("prescriptions/")) {
+            if (request.getFileAssetId() != null) {
                 throw new BusinessException(400, "FILE_ASSET_INVALID");
             }
             fileAsset = new FileAsset();
@@ -148,13 +160,13 @@ public class AppPrescriptionService {
             fileAsset.setSizeBytes(request.getSizeBytes());
             fileAsset.setSha256(StringUtils.hasText(request.getSha256()) ? request.getSha256().trim() : null);
             fileAsset.setStorageProvider("S3_COMPATIBLE");
-            fileAsset.setPublicUrl(objectStorage.createPresignedDownloadUrl(fileAsset.getObjectKey()));
-            fileAsset.setUploadedByType("PATIENT");
+            fileAsset.setUploadedByType(context.operatorType());
             fileAsset.setUploadedById(account.getId());
             fileAsset.setBusinessType("PRESCRIPTION");
+            objectStorage.requireUploadedSize(objectKey, request.getSizeBytes());
             fileAsset.setScanStatus("PENDING");
             fileAsset.setCleanupAttemptCount(0);
-            applyAudit(fileAsset, now, "app-prescription");
+            applyAudit(fileAsset, tenantId, now, "app-prescription");
             fileAssetMapper.insert(fileAsset);
         }
 
@@ -164,16 +176,17 @@ public class AppPrescriptionService {
         prescription.setStatus("UPLOADED");
         prescription.setOcrConfidence(BigDecimal.ZERO);
         prescription.setUploadedFileAssetId(fileAsset.getId());
-        prescription.setSubmittedByType("PATIENT");
+        prescription.setSubmittedByType(context.operatorType());
         prescription.setSubmittedById(account.getId());
-        applyAudit(prescription, now, "app-prescription");
+        applyAudit(prescription, tenantId, now, "app-prescription");
         prescriptionMapper.insert(prescription);
+        careOperations.record(context, "PRESCRIPTION", prescription.getId());
 
         PrescriptionAttachment attachment = new PrescriptionAttachment();
         attachment.setPrescriptionId(prescription.getId());
         attachment.setFileAssetId(fileAsset.getId());
         attachment.setAttachmentType("ORIGINAL_IMAGE");
-        applyAudit(attachment, now, "app-prescription");
+        applyAudit(attachment, tenantId, now, "app-prescription");
         prescriptionAttachmentMapper.insert(attachment);
 
         OcrService.OcrResult ocrResult = performOcrFromStoredObject(fileAsset);
@@ -188,13 +201,13 @@ public class AppPrescriptionService {
                     ? "HIGH_CONFIDENCE" : "LOW_CONFIDENCE");
             ocrRecord.setResponsePayloadJson(ocrResult.getResponseJson());
             ocrRecord.setExtractedText(ocrResult.getExtractedText());
-            ocrRecord.setStructuredItemsJson(writeStructuredItems(ocrResult.getItems()));
+            ocrRecord.setStructuredItemsJson(writeStructuredItems(ocrResult));
             ocrRecord.setManualFallbackUsed(!highConfidence);
             if (!highConfidence) {
                 ocrRecord.setFailureReason("OCR_STRUCTURED_LOW_CONFIDENCE");
             }
             if (highConfidence) {
-                writeOcrDraftItems(prescription.getId(), ocrResult.getItems(), now);
+                writeOcrDraftItems(tenantId, prescription.getId(), ocrResult.getItems(), now);
                 prescription.setStatus("OCR_DONE");
                 prescription.setOcrConfidence(ocrResult.getConfidence());
                 prescription.setUpdater("app-prescription");
@@ -208,7 +221,7 @@ public class AppPrescriptionService {
             ocrRecord.setManualFallbackUsed(true);
         }
         ocrRecord.setExecutedAt(now);
-        applyAudit(ocrRecord, now, "app-prescription");
+        applyAudit(ocrRecord, tenantId, now, "app-prescription");
         prescriptionOcrRecordMapper.insert(ocrRecord);
 
         PrescriptionDTO.AttachmentDTO attachmentDTO = new PrescriptionDTO.AttachmentDTO();
@@ -218,18 +231,17 @@ public class AppPrescriptionService {
         attachmentDTO.setOriginalFilename(fileAsset.getOriginalFilename());
         attachmentDTO.setMimeType(fileAsset.getMimeType());
         attachmentDTO.setSizeBytes(fileAsset.getSizeBytes());
-        attachmentDTO.setObjectKey(fileAsset.getObjectKey());
-        attachmentDTO.setDownloadUrl(fileAsset.getPublicUrl());
+        attachmentDTO.setDownloadUrl(AttachmentDownloadPath.prescription(context, prescription.getId(), attachment.getId()));
 
         prescription.setPatientName(patient.getName());
         prescription.setHospitalPatientId(patient.getHospitalPatientId());
-        PrescriptionDTO dto = toSummaryDto(prescription);
+        PrescriptionDTO dto = toSummaryDto(prescription, context);
+        dto.setOcrReviewWarnings(ocrResult.getReviewWarnings());
         dto.setAttachments(List.of(attachmentDTO));
-        dto.setItems(loadItems(prescription.getId()));
         return dto;
     }
 
-    private void writeOcrDraftItems(Long prescriptionId, List<OcrService.OcrItem> items, LocalDateTime now) {
+    private void writeOcrDraftItems(Long tenantId, Long prescriptionId, List<OcrService.OcrItem> items, LocalDateTime now) {
         int sortOrder = 0;
         for (OcrService.OcrItem ocrItem : items) {
             PrescriptionItem item = new PrescriptionItem();
@@ -246,13 +258,16 @@ public class AppPrescriptionService {
             )));
             item.setSource("OCR");
             item.setSortOrder(sortOrder++);
-            applyAudit(item, now, "app-prescription-ocr");
+            applyAudit(item, tenantId, now, "app-prescription-ocr");
             prescriptionItemMapper.insert(item);
         }
     }
 
-    private String writeStructuredItems(List<OcrService.OcrItem> items) {
-        return writeJson(items);
+    private String writeStructuredItems(OcrService.OcrResult result) {
+        if (result.getReviewWarnings().isEmpty()) {
+            return writeJson(result.getItems());
+        }
+        return writeJson(Map.of("items", result.getItems(), "reviewWarnings", result.getReviewWarnings()));
     }
 
     private String writeJson(Object value) {
@@ -265,40 +280,21 @@ public class AppPrescriptionService {
 
     private OcrService.OcrResult performOcrFromStoredObject(FileAsset fileAsset) {
         try {
-            byte[] imageBytes = objectStorage.readObjectBytes(fileAsset.getObjectKey());
-            if (imageBytes.length == 0) {
-                log.warn("OCR image object is empty, objectKey={}", fileAsset.getObjectKey());
+            byte[] imageBytes = objectStorage.readAttachmentBytes(fileAsset.getObjectKey(), MAX_SIZE_BYTES);
+            if (imageBytes == null || imageBytes.length == 0) {
+                log.warn("OCR image object is missing, empty or exceeds the size limit");
                 return OcrService.OcrResult.failure("IMAGE_OBJECT_EMPTY");
             }
             return ocrService.performOcr(imageBytes, fileAsset.getMimeType());
         } catch (Exception ex) {
-            log.warn("OCR image read failed, objectKey={}, reason={}", fileAsset.getObjectKey(), ex.getMessage());
+            log.warn("OCR image read failed");
             return OcrService.OcrResult.failure("IMAGE_READ_FAILED");
         }
     }
 
-    private AppAccount requireAccount(String subject) {
-        AppAccount account = appAccountMapper.selectActiveByMobile(DEFAULT_TENANT_ID, subject);
-        if (account == null) {
-            throw new BusinessException(401, "UNAUTHORIZED");
-        }
-        return account;
-    }
-
-    private Patient requireBoundPatient(String subject) {
-        return requireBoundPatient(requireAccount(subject));
-    }
-
-    private Patient requireBoundPatient(AppAccount account) {
-        Patient patient = patientMapper.selectByAppAccountId(DEFAULT_TENANT_ID, account.getId());
-        if (patient == null || "PENDING".equals(patient.getBindingStatus())) {
-            throw new BusinessException(400, "PATIENT_NOT_BOUND");
-        }
-        return patient;
-    }
-
-    private PrescriptionDTO toSummaryDto(Prescription prescription) {
+    private PrescriptionDTO toSummaryDto(Prescription prescription, AppPatientService.AccessContext context) {
         PrescriptionDTO dto = new PrescriptionDTO();
+        dto.setCareOperator(careOperations.latest("PRESCRIPTION", prescription.getId()));
         dto.setId(prescription.getId());
         dto.setPatientId(prescription.getPatientId());
         dto.setPatientName(prescription.getPatientName());
@@ -311,22 +307,26 @@ public class AppPrescriptionService {
         dto.setReviewedAt(formatDateTime(prescription.getReviewedAt()));
         dto.setCreatedAt(formatDateTime(prescription.getCreateTime()));
         dto.setRejectReason(prescription.getRejectReason());
-        PrescriptionOcrRecord ocrRecord = prescriptionOcrRecordMapper.selectLatestByPrescriptionId(DEFAULT_TENANT_ID, prescription.getId());
+        Long tenantId = context.patient().getTenantId();
+        PrescriptionOcrRecord ocrRecord = prescriptionOcrRecordMapper.selectLatestByPrescriptionId(tenantId, prescription.getId());
         dto.setOcrStatus(ocrRecord == null ? null : ocrRecord.getStatus());
         dto.setOcrConfidence(ocrRecord == null || ocrRecord.getConfidence() == null
                 ? null
                 : ocrRecord.getConfidence().setScale(2, RoundingMode.HALF_UP).toPlainString());
         dto.setOcrRawText(ocrRecord == null ? null : ocrRecord.getExtractedText());
         dto.setOcrFailureReason(ocrRecord == null ? null : ocrRecord.getFailureReason());
-        dto.setAttachments(loadAttachments(prescription.getId()));
-        dto.setItems(loadItems(prescription.getId()));
+        dto.setOcrReviewWarnings(OcrService.readReviewWarnings(objectMapper,
+                ocrRecord == null ? null : ocrRecord.getStructuredItemsJson()));
+        dto.setAttachments(loadAttachments(prescription.getId(), context));
+        dto.setItems(loadItems(tenantId, prescription.getId()));
         dto.setPendingDdiScreenings(List.of());
         return dto;
     }
 
-    private List<PrescriptionDTO.AttachmentDTO> loadAttachments(Long prescriptionId) {
-        return prescriptionAttachmentMapper.selectByPrescriptionId(DEFAULT_TENANT_ID, prescriptionId).stream().map(attachment -> {
-            FileAsset fileAsset = fileAssetMapper.selectByIdAndTenant(DEFAULT_TENANT_ID, attachment.getFileAssetId());
+    private List<PrescriptionDTO.AttachmentDTO> loadAttachments(Long prescriptionId, AppPatientService.AccessContext context) {
+        Long tenantId = context.patient().getTenantId();
+        return prescriptionAttachmentMapper.selectByPrescriptionId(tenantId, prescriptionId).stream().map(attachment -> {
+            FileAsset fileAsset = fileAssetMapper.selectByIdAndTenant(tenantId, attachment.getFileAssetId());
             PrescriptionDTO.AttachmentDTO dto = new PrescriptionDTO.AttachmentDTO();
             dto.setId(attachment.getId());
             dto.setFileAssetId(attachment.getFileAssetId());
@@ -335,15 +335,16 @@ public class AppPrescriptionService {
                 dto.setOriginalFilename(fileAsset.getOriginalFilename());
                 dto.setMimeType(fileAsset.getMimeType());
                 dto.setSizeBytes(fileAsset.getSizeBytes());
-                dto.setObjectKey(fileAsset.getObjectKey());
-                dto.setDownloadUrl(fileAsset.getPublicUrl());
+                if (StringUtils.hasText(fileAsset.getObjectKey())) {
+                    dto.setDownloadUrl(AttachmentDownloadPath.prescription(context, prescriptionId, attachment.getId()));
+                }
             }
             return dto;
         }).toList();
     }
 
-    private List<PrescriptionDTO.ItemDTO> loadItems(Long prescriptionId) {
-        return prescriptionItemMapper.selectByPrescriptionId(DEFAULT_TENANT_ID, prescriptionId).stream().map(item -> {
+    private List<PrescriptionDTO.ItemDTO> loadItems(Long tenantId, Long prescriptionId) {
+        return prescriptionItemMapper.selectByPrescriptionId(tenantId, prescriptionId).stream().map(item -> {
             PrescriptionDTO.ItemDTO dto = new PrescriptionDTO.ItemDTO();
             dto.setId(item.getId());
             dto.setDrugName(item.getDrugName());
@@ -371,12 +372,12 @@ public class AppPrescriptionService {
         return parameterIndex < 0 ? normalized : normalized.substring(0, parameterIndex).trim();
     }
 
-    private void applyAudit(BaseEntity entity, LocalDateTime now, String operator) {
+    private void applyAudit(BaseEntity entity, Long tenantId, LocalDateTime now, String operator) {
         entity.setCreator(operator);
         entity.setCreateTime(now);
         entity.setUpdater(operator);
         entity.setUpdateTime(now);
         entity.setDeleted(false);
-        entity.setTenantId(DEFAULT_TENANT_ID);
+        entity.setTenantId(tenantId);
     }
 }

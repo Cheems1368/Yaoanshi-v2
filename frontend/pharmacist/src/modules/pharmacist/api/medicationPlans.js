@@ -62,11 +62,11 @@ export function getMedicationPlanDdiCheck(id) {
   })
 }
 
-export function getMedicationPlanAdherenceReport(id, params) {
+export function getMedicationPlanAdherenceReport(id, days) {
   return request({
     baseURL: backendV2BaseUrl,
     url: `/admin-api/medication-plans/${id}/adherence-report`,
     method: 'get',
-    params
+    params: { days }
   })
 }

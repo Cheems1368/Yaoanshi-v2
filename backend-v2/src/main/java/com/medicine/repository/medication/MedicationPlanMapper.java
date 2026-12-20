@@ -107,18 +107,22 @@ public interface MedicationPlanMapper {
             """)
     int update(MedicationPlan plan);
 
+    @Select("""
+            SELECT id FROM medication_plan
+            WHERE tenant_id = #{tenantId} AND patient_id = #{patientId} AND status = 'ACTIVE' AND deleted = 0
+            ORDER BY id
+            """)
+    List<Long> activeIds(@Param("tenantId") Long tenantId, @Param("patientId") Long patientId);
+
     @Update("""
             UPDATE medication_plan
-            SET status = 'REPLACED',
-                updater = #{updater},
-                update_time = #{updateTime}
-            WHERE tenant_id = #{tenantId}
-              AND patient_id = #{patientId}
-              AND id <> #{id}
-              AND status = 'ACTIVE'
-              AND deleted = 0
+            SET status = 'REPLACED', effective_to = LEAST(COALESCE(effective_to, #{at}), #{at}),
+                updater = 'admin-med-plan', update_time = #{at}
+            WHERE tenant_id = #{tenantId} AND patient_id = #{patientId} AND id = #{id}
+              AND status = 'ACTIVE' AND deleted = 0
             """)
-    int replaceOtherActivePlans(MedicationPlan plan);
+    int replaceActive(@Param("tenantId") Long tenantId, @Param("patientId") Long patientId,
+                      @Param("id") Long id, @Param("at") LocalDateTime at);
 
     @Select("""
             SELECT DISTINCT tenant_id, patient_id FROM medication_plan

@@ -42,8 +42,7 @@ public interface HelpOrderEventAttachmentMapper {
                    hoea.attachment_type AS attachmentType,
                    fa.original_filename AS originalFilename,
                    fa.mime_type AS mimeType,
-                   fa.size_bytes AS sizeBytes,
-                   fa.object_key AS downloadUrl
+                   fa.size_bytes AS sizeBytes
             FROM help_order_event_attachment hoea
             JOIN file_asset fa ON fa.tenant_id = hoea.tenant_id
                 AND fa.id = hoea.file_asset_id

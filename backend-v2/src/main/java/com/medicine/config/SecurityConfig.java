@@ -3,12 +3,14 @@ package com.medicine.config;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.medicine.common.model.CommonResult;
 import com.medicine.service.auth.JwtAuthenticationFilter;
+import com.medicine.service.auth.JwtClaims;
 import org.springframework.core.env.Environment;
 import org.springframework.core.env.Profiles;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.config.Customizer;
+import org.springframework.security.authorization.AuthorizationDecision;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
@@ -83,8 +85,10 @@ public class SecurityConfig {
                                 "/swagger-ui.html"
                         ).permitAll();
                     }
-                    auth.requestMatchers("/app-api/**").authenticated();
-                    auth.requestMatchers("/admin-api/**").authenticated();
+                    auth.requestMatchers("/app-api/**").access((authentication, request) -> new AuthorizationDecision(
+                            authentication.get().getDetails() instanceof JwtClaims claims && claims.isApp()));
+                    auth.requestMatchers("/admin-api/**").access((authentication, request) -> new AuthorizationDecision(
+                            authentication.get().getDetails() instanceof JwtClaims claims && claims.isProfessional()));
                     auth.anyRequest().permitAll();
                 })
                 .addFilterBefore(jwtAuthenticationFilter, UsernamePasswordAuthenticationFilter.class);
@@ -110,6 +114,14 @@ public class SecurityConfig {
         configuration.setMaxAge(3600L);
 
         UrlBasedCorsConfigurationSource source = new UrlBasedCorsConfigurationSource();
+        if (!environment.acceptsProfiles(Profiles.of("prod"))) {
+            CorsConfiguration patient = new CorsConfiguration(configuration);
+            patient.setAllowedOrigins(allowedOrigins);
+            patient.addAllowedOrigin("http://127.0.0.1");
+            patient.addAllowedOrigin("http://127.0.0.1:3001");
+            patient.addAllowedOrigin("http://localhost:3001");
+            source.registerCorsConfiguration("/app-api/**", patient);
+        }
         source.registerCorsConfiguration("/**", configuration);
         return source;
     }

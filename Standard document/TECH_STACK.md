@@ -1,6 +1,14 @@
-﻿# TECH_STACK.md
+# TECH_STACK.md
 
 ## 1. Document purpose
+
+### Pharmacist Android local qualification addition (2026-10-28)
+
+The pharmacist client retains its Vue/Vite Web build and adds an independent Capacitor APK: `@capacitor/core`, CLI and Android `7.4.3`, `@capacitor/app` `7.1.2`, OkHttp `4.12.0`, Gradle `8.11.1`, Android Gradle Plugin `8.7.2`, compile/target SDK `35`, JDK `21.0.12+8`. App ID: `com.yaoanshi.pharmacist`. Current acceptance device: Redmi K20 Pro / Android 11 / MIUI 12.5.6; other Android versions are unqualified.
+
+Bundled Web assets use the fixed `http://127.0.0.1` WebView origin. Native authenticated API/WebSocket traffic goes to `http://127.0.0.1:3003` through ADB reverse and the existing professional proxy; attachment downloads use the demo's forwarded storage port. Cleartext is permitted only for `127.0.0.1`; session backup and Capacitor request logging are disabled. A native foreground service and Android notification channels provide background reception; no external push SDK is added.
+
+From `frontend/pharmacist`: `npm run android:build` builds Web assets, syncs Capacitor, runs native policy tests and assembles the debug APK; `npm run android:demo` installs/opens it and restores USB reverse forwarding after reconnect. Start the isolated backend/Web stack with `powershell -NoProfile -ExecutionPolicy Bypass -File ops/local-ocr/start.ps1 -Validation` from the repository root. `npm run android:verify-notifications` requires `ADB_PATH`, test pharmacist/doctor credentials in environment variables, and an unlocked phone logged into the APK; it records a ten-minute lock-screen check without persisting credentials. CI adds pharmacist native tests/debug APK and includes the job in the required quality gate; remote CI is qualified only after an actual run.
 
 This file is the authoritative technology stack document for the project.
 
@@ -609,3 +617,11 @@ Reminder integration uses the existing `/app-api/dose-tasks` seven-day date-rang
 Same-time tasks share a generic Android notification; no drug, dose, name or phone is stored in notification text. Sound/vibration default on and select four native notification channels backed by the bundled one-second WAV. Only the two boolean device preferences use localStorage. Foreground task dialogs and taken actions use existing session guards and `submitOrQueueCheckin`; logout/identity change/expiry clears foreground state and preserves the existing encrypted-cache cleanup/sealing behavior.
 
 The Windows host-run backend is the supported local OCR deployment. A Docker backend cannot reach the strict host-loopback OCR endpoint and falls back to manual review. This change does not qualify a production/container OCR deployment. Integrated APK/device acceptance and production deployment remain separate gates.
+
+## Patient family-account Android transport addition (2026-10-29)
+
+The existing `com.yaoanshi.patient` Capacitor APK serves both identities. A small `PatientCare` native bridge and Java HttpURLConnection session owner share refresh operations between the WebView and the family receiver; Web continues using Axios/Cookie refresh. Native refresh Cookies remain in the app CookieManager, access tokens stay in process memory, and JavaScript receives no refresh-token material. Bundled origin stays `http://127.0.0.1`; native API calls use the USB-forwarded patient proxy `http://127.0.0.1:3001`. Native request logging and application backup are disabled; cleartext is restricted to 127.0.0.1. No new third-party dependency or push SDK is introduced.
+
+The family `dataSync` foreground service polls the scoped inbox and current patient task window every 10 seconds, checks binding/task state before displaying metadata-only notices, and uses the existing four sound/vibration channels. It runs in the same APK and stops on logout/unbind. The current physical qualification target is Redmi K20 Pro / Android 11; Android foreground-service limits on other versions, force-stop and boot recovery are not qualified by this work. Existing patient scheduled/offline reminders remain available. UUID request IDs fall back to Web Crypto getRandomValues on older WebViews lacking randomUUID.
+
+Patient verification commands: `npm run lint`, `npm run test:unit:ci`, `npm run build`, then `npm run android:build`; API rule acceptance: `npm run e2e:family-care`. The Android build script consumes current Web dist, so Web build must precede it.

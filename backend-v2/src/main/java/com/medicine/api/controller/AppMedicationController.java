@@ -4,6 +4,7 @@ import com.medicine.api.dto.medication.CheckinCorrectRequest;
 import com.medicine.api.dto.medication.CheckinRecordDTO;
 import com.medicine.api.dto.medication.CheckinSubmitRequest;
 import com.medicine.api.dto.medication.DoseTaskDTO;
+import com.medicine.api.dto.medication.MedicationReminderWindowDTO;
 import com.medicine.api.dto.medication.MedicationPlanDTO;
 import com.medicine.common.model.CommonResult;
 import com.medicine.common.model.PageResult;
@@ -48,6 +49,11 @@ public class AppMedicationController {
             @RequestParam("dateTo") String dateTo
     ) {
         return CommonResult.ok(appMedicationService.getDoseTasks(principal.getName(), dateFrom, dateTo));
+    }
+
+    @GetMapping("/app-api/dose-tasks/reminder-window")
+    public CommonResult<MedicationReminderWindowDTO> getReminderWindow(Principal principal) {
+        return CommonResult.ok(appMedicationService.getReminderWindow(principal.getName()));
     }
 
     @GetMapping("/app-api/checkins")

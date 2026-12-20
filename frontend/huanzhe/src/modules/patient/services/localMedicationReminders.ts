@@ -1,6 +1,7 @@
 import { Capacitor } from '@capacitor/core'
 import { LocalNotifications } from '@capacitor/local-notifications'
 import type { DoseTaskDTO } from '@/modules/patient/api/mvp'
+import { usesNativePatientSession } from '@/utils/patientNative'
 
 export const GENERIC_REMINDER_TITLE = '用药提醒'
 export const GENERIC_REMINDER_BODY = '您有一项用药任务待处理，请打开药按时查看。'
@@ -75,10 +76,10 @@ export async function registerMedicationReminderActionHandler(
 
 export async function enableAndScheduleMedicationReminders(tasks: DoseTaskDTO[], accountType?: string,
   options: ReminderOptions = reminderOptions) {
-  if (!Capacitor.isNativePlatform()) return false
+  const normalizedAccountType = accountType?.toUpperCase()
+  if (!Capacitor.isNativePlatform() || (normalizedAccountType === 'FAMILY' && usesNativePatientSession())) return false
   return enqueueReminderOperation(async () => {
     const now = Date.now()
-    const normalizedAccountType = accountType?.toUpperCase()
     const reminderDelayMs = normalizedAccountType === 'FAMILY' ? 30 * 60 * 1000 : 0
     const pendingTasks = tasks
       .filter((task) => task.status === 'PENDING')

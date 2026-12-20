@@ -77,6 +77,7 @@ public class AdminPatientService {
     private final HelpOrderEventMapper helpOrderEventMapper;
     private final NotificationDispatchService notificationDispatchService;
     private final ProfessionalIdentityService professionalIdentityService;
+    private final AdminMedicationAdherenceService doseAdherence;
     private final AdherenceService adherenceService;
     private final ObjectMapper objectMapper;
 
@@ -93,6 +94,7 @@ public class AdminPatientService {
             HelpOrderEventMapper helpOrderEventMapper,
             NotificationDispatchService notificationDispatchService,
             ProfessionalIdentityService professionalIdentityService,
+            AdminMedicationAdherenceService doseAdherence,
             AdherenceService adherenceService,
             ObjectMapper objectMapper
     ) {
@@ -108,6 +110,7 @@ public class AdminPatientService {
         this.helpOrderEventMapper = helpOrderEventMapper;
         this.notificationDispatchService = notificationDispatchService;
         this.professionalIdentityService = professionalIdentityService;
+        this.doseAdherence = doseAdherence;
         this.adherenceService = adherenceService;
         this.objectMapper = objectMapper;
     }
@@ -405,10 +408,7 @@ public class AdminPatientService {
         LocalDateTime asOf = LocalDateTime.now(ZoneOffset.UTC);
         AdherenceService.Summary seven = adherenceService.summarize(tenantId, patientId, null, 7, asOf);
         AdherenceService.Summary thirty = adherenceService.summarize(tenantId, patientId, null, 30, asOf);
-        PatientAdherenceSummaryDTO summary = new PatientAdherenceSummaryDTO();
-        summary.setStatus(thirty.dueTasks() == 0 ? "NOT_AVAILABLE" : "AVAILABLE");
-        summary.setSevenDayAdherence(seven.selfReportedOnTimeRate());
-        summary.setThirtyDayAdherence(thirty.selfReportedOnTimeRate());
+        PatientAdherenceSummaryDTO summary = doseAdherence.summarizePatient(tenantId, patientId);
         summary.setAsOf(asOf.toInstant(ZoneOffset.UTC).toString());
         summary.setSevenDayDueTasks(seven.dueTasks());
         summary.setSevenDayOnTimeTaken(seven.onTimeTakenTasks());
@@ -575,6 +575,23 @@ public class AdminPatientService {
                     ErrorCode.PATIENT_MANAGEMENT_PERMISSION_DENIED.getMessage()
             );
         }
+    }
+
+    Patient requireAccessiblePatient(Long tenantId, Long patientId, PharmacistProfile pharmacistProfile) {
+        return requireAccessiblePatient(patientMapper.selectByIdAndTenant(tenantId, patientId), pharmacistProfile);
+    }
+
+    private Patient requireAccessiblePatient(Patient patient, PharmacistProfile pharmacistProfile) {
+        if (patient == null) {
+            throw new BusinessException(ErrorCode.PATIENT_NOT_FOUND.getCode(), ErrorCode.PATIENT_NOT_FOUND.getMessage());
+        }
+        if (patient.getBoundByPharmacistId() != null && !patient.getBoundByPharmacistId().equals(pharmacistProfile.getId())) {
+            throw new BusinessException(
+                    ErrorCode.PATIENT_MANAGEMENT_PERMISSION_DENIED.getCode(),
+                    ErrorCode.PATIENT_MANAGEMENT_PERMISSION_DENIED.getMessage()
+            );
+        }
+        return patient;
     }
 
     private Map<String, Object> parseMedicalHistory(String medicalHistoryJson) {

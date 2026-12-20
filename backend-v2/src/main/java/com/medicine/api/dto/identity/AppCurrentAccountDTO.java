@@ -30,4 +30,25 @@ public class AppCurrentAccountDTO {
 
     public String getLastLoginAt() { return lastLoginAt; }
     public void setLastLoginAt(String lastLoginAt) { this.lastLoginAt = lastLoginAt; }
+
+    private Long accountId;
+    public Long getAccountId() { return accountId; }
+    public void setAccountId(Long accountId) { this.accountId = accountId; }
+
+    private Long careBindingId;
+    public Long getCareBindingId() { return careBindingId; }
+    public void setCareBindingId(Long careBindingId) { this.careBindingId = careBindingId; }
+
+    private String careStatus;
+    public String getCareStatus() { return careStatus; }
+    public void setCareStatus(String careStatus) { this.careStatus = careStatus; }
+
+    private int pendingInvitationCount;
+    public int getPendingInvitationCount() { return pendingInvitationCount; }
+    public void setPendingInvitationCount(int pendingInvitationCount) { this.pendingInvitationCount = pendingInvitationCount; }
+
+    private String careRelationship;
+    public String getCareRelationship() { return careRelationship; }
+    public void setCareRelationship(String careRelationship) { this.careRelationship = careRelationship; }
+
 }

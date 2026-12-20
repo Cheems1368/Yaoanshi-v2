@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, test, vi } from 'vitest'
 const mocks = vi.hoisted(() => ({
   read: vi.fn(), write: vi.fn(), clear: vi.fn(), getDoseTasks: vi.fn(), submitCheckin: vi.fn(), correctCheckin: vi.fn(),
   clearGateState: vi.fn(), cancelAllReminders: vi.fn(), cancelReminder: vi.fn(), accountSubject: 'patient-1', accountType: 'PATIENT',
-  authStatus: 'authenticated'
+  careBindingId: null as number | null, authStatus: 'authenticated'
 }))
 
 vi.mock('@/app/secureMedicalCache', () => ({
@@ -22,6 +22,7 @@ vi.mock('@/modules/patient/api/mvp', () => ({
 vi.mock('@/app/session', () => ({
   patientSession: {
     getAccountSubject: () => mocks.accountSubject,
+    getCareBindingId: () => mocks.careBindingId,
     getAccountType: () => mocks.accountType,
     getAuthStatus: () => mocks.authStatus,
     getAccessToken: () => 'access-token',
@@ -60,6 +61,7 @@ describe('native offline medication flow', () => {
       if (typeof mock === 'function' && 'mockReset' in mock) mock.mockReset()
     })
     mocks.accountSubject = 'patient-1'
+    mocks.careBindingId = null
     mocks.accountType = 'PATIENT'
     mocks.authStatus = 'authenticated'
     mocks.read.mockResolvedValue({
@@ -942,7 +944,10 @@ describe('native offline medication flow', () => {
     expect(consumeOfflineCheckinConflictCount()).toBe(1)
   })
 
-  test('isolates an expired first check-in and continues replaying valid tasks', async () => {
+  test.each([
+    ['DOSE_TASK_EDIT_WINDOW_EXPIRED', 40009],
+    ['CHECKIN_SYNC_CONFLICT', 409]
+  ] as const)('isolates %s and continues replaying valid tasks', async (message, code) => {
     Object.defineProperty(navigator, 'onLine', { configurable: true, value: true })
     let storedValue = JSON.stringify({
       version: 2, accountSubject: 'patient-1', tasksExpiresAt: Date.now() + 60_000,
@@ -955,7 +960,7 @@ describe('native offline medication flow', () => {
     mocks.read.mockImplementation(async () => ({ value: storedValue }))
     mocks.write.mockImplementation(async ({ value }) => { storedValue = value })
     mocks.submitCheckin
-      .mockRejectedValueOnce(Object.assign(new Error('DOSE_TASK_EDIT_WINDOW_EXPIRED'), { code: 40009 }))
+      .mockRejectedValueOnce(Object.assign(new Error(message), { code }))
       .mockResolvedValueOnce({ data: { id: 703 } })
     mocks.getDoseTasks.mockResolvedValue({ data: [cachedTask] })
 
@@ -1002,5 +1007,18 @@ describe('native offline medication flow', () => {
     expect(mocks.clearGateState).toHaveBeenCalled()
     expect(mocks.cancelAllReminders).toHaveBeenCalled()
     expect(mocks.write).not.toHaveBeenCalled()
+  })
+
+  test('does not reuse encrypted tasks or replay checkins from a previous family binding', async () => {
+    mocks.accountType = 'FAMILY'
+    mocks.careBindingId = 9
+    mocks.read.mockResolvedValue({ value: JSON.stringify({
+      version: 2, accountSubject: mocks.accountSubject, accountType: 'FAMILY', careBindingId: 8,
+      tasksExpiresAt: Date.now() + 60000, tasks: [cachedTask],
+      pendingCheckins: [{ careBindingId: 8, doseTaskId: 7, result: 'TAKEN', expiresAt: Date.now() + 60000 }]
+    }) })
+    expect(await getCachedDoseTasks()).toEqual([])
+    expect(await replayPendingCheckins()).toBe(0)
+    expect(mocks.submitCheckin).not.toHaveBeenCalled()
   })
 })

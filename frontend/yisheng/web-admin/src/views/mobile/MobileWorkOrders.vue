@@ -23,9 +23,10 @@
       >
         <div class="order-card__top">
           <strong>{{ order.title }}</strong>
-          <el-tag :type="statusTagType(order.status)" size="small">{{ statusText(order.status, 'doctor') }}</el-tag>
+          <el-tag :type="statusTagType(order.status)" size="small">{{ statusText(order.status, 'doctor', order.requiresOfflineEmergency) }}</el-tag>
         </div>
         <p>{{ order.description || order.title }}</p>
+        <OrderServiceInfo :order="order" role="doctor" compact />
         <span>{{ order.patientName }} · {{ categoryText(order.category) }} · {{ formatDate(order.createdAt) }}</span>
       </button>
     </section>
@@ -34,14 +35,15 @@
       <el-button text :icon="ArrowLeft" class="back-button" @click="selectedOrder = null">返回列表</el-button>
 
       <el-skeleton v-if="detailLoading" :rows="8" animated />
-      <template v-else-if="detail">
+      <template v-else-if="detail?.id === selectedOrder">
         <article class="detail-summary">
           <div class="detail-summary__top">
             <h2>{{ detail.title }}</h2>
-            <el-tag :type="statusTagType(detail.status)">{{ statusText(detail.status, 'doctor') }}</el-tag>
+            <el-tag :type="statusTagType(detail.status)">{{ statusText(detail.status, 'doctor', detail.requiresOfflineEmergency) }}</el-tag>
           </div>
           <p class="detail-meta">{{ categoryText(detail.category) }} · {{ formatDate(detail.createdAt) }}</p>
           <p v-if="detail.description" class="detail-description">{{ detail.description }}</p>
+          <OrderServiceInfo :order="detail" role="doctor" />
         </article>
 
         <article v-if="detail.patientContext" class="patient-context">
@@ -89,21 +91,22 @@
             <div v-if="event.attachments?.length" class="attachment-grid">
               <template v-for="attachment in event.attachments" :key="attachment.fileAssetId">
                 <a
-                  v-if="attachment.attachmentType !== 'AUDIO'"
-                  :href="attachment.downloadUrl"
+                  v-if="attachment.attachmentType !== 'AUDIO' && attachmentMedia.get(attachment.downloadUrl)?.url"
+                  :href="attachmentMedia.get(attachment.downloadUrl)?.url"
                   target="_blank"
                   rel="noreferrer"
                 >
-                  <img :src="attachment.downloadUrl" :alt="attachment.originalFilename" />
+                  <img :src="attachmentMedia.get(attachment.downloadUrl)?.url" :alt="attachment.originalFilename" />
                 </a>
-                <div v-else class="audio-attachment">
+                <div v-else-if="attachment.attachmentType === 'AUDIO'" class="audio-attachment">
                   <div class="audio-attachment__player">
-                    <audio :src="attachment.downloadUrl" controls preload="metadata" />
+                    <audio v-if="attachmentMedia.get(attachment.downloadUrl)?.url" :src="attachmentMedia.get(attachment.downloadUrl)?.url" controls preload="metadata" />
                     <span>{{ attachment.durationSeconds || 1 }}″</span>
                   </div>
                   <p v-if="attachment.voiceTranscript?.text">转写：{{ attachment.voiceTranscript.text }}</p>
                   <p v-else class="audio-attachment__muted">{{ voiceStatusText(attachment.voiceTranscript?.status) }}</p>
                 </div>
+                <span v-if="attachmentMedia.get(attachment.downloadUrl)?.failed">附件暂不可用</span>
               </template>
             </div>
           </div>
@@ -129,6 +132,14 @@
         </footer>
         <div v-else class="terminal-note">
           {{ terminalText }}
+          <el-input
+            v-if="decisionContent.trim()"
+            :model-value="decisionContent"
+            aria-label="未提交的医生决策"
+            type="textarea"
+            :rows="3"
+            readonly
+          />
         </div>
       </template>
     </section>
@@ -136,11 +147,13 @@
 </template>
 
 <script setup>
+import { useAttachmentMedia } from '@/utils/attachmentMedia'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { ArrowLeft, Refresh } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import { doctorDecisionWorkOrder, getWorkOrderDetail, getWorkOrders } from '@/api/workorders'
 import { ADMIN_NOTIFICATION_EVENT } from '@/utils/adminNotifications'
+import OrderServiceInfo from '@/views/workorders/components/OrderServiceInfo.vue'
 import {
   categoryText,
   decisionText,
@@ -154,6 +167,9 @@ const orders = ref([])
 const loading = ref(false)
 const selectedOrder = ref(null)
 const detail = ref(null)
+let detailVersion = 0
+const attachmentMedia = useAttachmentMedia(() => detail.value?.id === selectedOrder.value
+  ? (detail.value.events || []).flatMap(event => event.attachments || []) : [])
 const detailLoading = ref(false)
 const decisionResult = ref('ADOPTED')
 const decisionContent = ref('')
@@ -165,8 +181,9 @@ const decisionOptions = [
   { label: '不采纳建议', value: 'NOT_ADOPTED' }
 ]
 
-const canDecide = computed(() => ['WAITING_DOCTOR', 'DOCTOR_IN_PROGRESS'].includes(detail.value?.status))
+const canDecide = computed(() => !detail.value?.requiresOfflineEmergency && ['WAITING_DOCTOR', 'DOCTOR_IN_PROGRESS'].includes(detail.value?.status))
 const terminalText = computed(() => {
+  if (detail.value?.requiresOfflineEmergency) return '紧急留档仅供查看。'
   if (detail.value?.status === 'CLOSED') return '工单已关闭，当前仅支持查看。'
   if (detail.value?.status === 'REJECTED') return '工单已驳回，当前仅支持查看。'
   return '当前状态不能提交医生决策。'
@@ -194,33 +211,47 @@ async function loadOrders() {
 }
 
 async function selectOrder(id) {
+  if (selectedOrder.value !== id) {
+    detail.value = null
+    decisionContent.value = ''
+    decisionResult.value = 'ADOPTED'
+  }
   selectedOrder.value = id
   await loadDetail(id)
 }
 
 async function loadDetail(id = selectedOrder.value) {
-  if (!id) return
+  if (!id || selectedOrder.value !== id) return
+  const version = ++detailVersion
+  const current = () => version === detailVersion && selectedOrder.value === id
   detailLoading.value = true
   try {
     const response = await getWorkOrderDetail(id)
-    detail.value = response.data
-    decisionContent.value = ''
-    decisionResult.value = 'ADOPTED'
+    if (current()) detail.value = response.data
+  } catch {
+    if (current()) detail.value = null
   } finally {
-    detailLoading.value = false
+    if (current()) detailLoading.value = false
   }
 }
 
 async function submitDecision() {
-  if (!selectedOrder.value || !decisionContent.value.trim()) return
+  if (!selectedOrder.value || !canDecide.value || !decisionContent.value.trim()) return
+  const id = selectedOrder.value
   deciding.value = true
   try {
-    await doctorDecisionWorkOrder(selectedOrder.value, {
+    await doctorDecisionWorkOrder(id, {
       decisionResult: decisionResult.value,
       content: decisionContent.value.trim()
     })
+    if (selectedOrder.value === id) {
+      decisionContent.value = ''
+      decisionResult.value = 'ADOPTED'
+    }
     ElMessage.success('医生决策已提交')
-    await Promise.all([loadOrders(), loadDetail()])
+    await Promise.allSettled([loadOrders(), loadDetail(id)])
+  } catch (error) {
+    if ([40011, 40037].includes(error.code)) await Promise.allSettled([loadOrders(), loadDetail(id)])
   } finally {
     deciding.value = false
   }

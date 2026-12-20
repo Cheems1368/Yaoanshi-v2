@@ -22,6 +22,7 @@
       <OrderTimeline :events="detail.events || []" />
 
       <OrderActionBar
+        v-if="!detail.requiresOfflineEmergency"
         :detail="detail"
         :role="role"
         :draft="draft"

@@ -1,5 +1,6 @@
 package com.medicine.repository.medication;
 
+import com.medicine.domain.medication.DoseAdherenceRow;
 import com.medicine.domain.medication.MedicationDoseTask;
 import com.medicine.domain.medication.AdherenceDoseRow;
 import org.apache.ibatis.annotations.Insert;
@@ -42,7 +43,9 @@ public interface MedicationDoseTaskMapper {
     MedicationDoseTask selectById(@Param("tenantId") Long tenantId, @Param("id") Long id);
 
     @Select("""
-            SELECT id, patient_id, scheduled_at, last_effective_checkin_id, locked_after, status, notification_status, tenant_id
+            SELECT id, patient_id, plan_id, plan_item_id, task_date, scheduled_at, status, notification_status,
+                   last_effective_checkin_id, locked_after, drug_name, dosage, frequency_code, route, meal_relation,
+                   instructions, delayed_generated, creator, create_time, updater, update_time, deleted, tenant_id
             FROM medication_dose_task
             WHERE tenant_id = #{tenantId} AND id = #{id} AND deleted = 0
             FOR UPDATE
@@ -102,6 +105,33 @@ public interface MedicationDoseTaskMapper {
             @Param("dateTo") LocalDate dateTo
     );
 
+    @Select("""
+            <script>
+            SELECT t.task_date, t.last_effective_checkin_id, COUNT(r.id) AS effective_records,
+                   MIN(r.id) AS effective_checkin_id, MIN(r.result) AS result
+            FROM medication_dose_task t
+            LEFT JOIN medication_checkin_record r
+              ON r.dose_task_id = t.id AND r.tenant_id = t.tenant_id AND r.patient_id = t.patient_id
+              AND r.deleted = 0 AND r.is_effective = 1
+            WHERE t.tenant_id = #{tenantId} AND t.patient_id = #{patientId}
+              AND t.deleted = 0 AND t.status != 'CANCELLED'
+              AND t.task_date BETWEEN #{dateFrom} AND #{dateTo}
+              AND t.scheduled_at &lt;= #{cutoffUtc}
+            <if test="planId != null">
+              AND t.plan_id = #{planId}
+            </if>
+            GROUP BY t.id, t.task_date, t.last_effective_checkin_id
+            </script>
+            """)
+    List<DoseAdherenceRow> selectAdherenceRows(
+            @Param("tenantId") Long tenantId,
+            @Param("patientId") Long patientId,
+            @Param("planId") Long planId,
+            @Param("dateFrom") LocalDate dateFrom,
+            @Param("dateTo") LocalDate dateTo,
+            @Param("cutoffUtc") LocalDateTime cutoffUtc
+    );
+
     @Update("""
             UPDATE medication_dose_task
             SET status = #{status},
@@ -120,16 +150,19 @@ public interface MedicationDoseTaskMapper {
                 update_time = #{updateTime}
             WHERE tenant_id = #{tenantId}
               AND plan_id = #{planId}
-              AND task_date >= #{fromDate}
-              AND deleted = 0
+              AND patient_id = #{patientId}
+              AND scheduled_at >= #{updateTime}
+              AND status = 'PENDING' AND notification_status = 'PENDING'
+              AND last_effective_checkin_id IS NULL AND deleted = 0
+              AND NOT EXISTS (
+                  SELECT 1 FROM medication_checkin_record r
+                  WHERE r.tenant_id = #{tenantId} AND r.dose_task_id = medication_dose_task.id
+                    AND r.deleted = 0 AND r.is_effective = 1
+              )
             """)
-    int softDeleteFutureTasks(
-            @Param("tenantId") Long tenantId,
-            @Param("planId") Long planId,
-            @Param("fromDate") LocalDate fromDate,
-            @Param("updater") String updater,
-            @Param("updateTime") LocalDateTime updateTime
-    );
+    int softDeleteFutureTasks(@Param("tenantId") Long tenantId, @Param("patientId") Long patientId,
+                              @Param("planId") Long planId, @Param("updater") String updater,
+                              @Param("updateTime") LocalDateTime updateTime);
 
     @Update("""
             UPDATE medication_dose_task
@@ -186,7 +219,7 @@ public interface MedicationDoseTaskMapper {
               AND dt.scheduled_at <= #{asOf} AND dt.status <> 'CANCELLED' AND dt.deleted = b'0'
             ORDER BY dt.scheduled_at, dt.id
             """)
-    List<AdherenceDoseRow> selectAdherenceRows(@Param("tenantId") Long tenantId,
+    List<AdherenceDoseRow> selectOnTimeRows(@Param("tenantId") Long tenantId,
                                                @Param("patientId") Long patientId,
                                                @Param("planId") Long planId,
                                                @Param("fromDate") LocalDate fromDate,

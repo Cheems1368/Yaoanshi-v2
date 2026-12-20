@@ -5,6 +5,10 @@ import com.medicine.api.dto.ddi.AdminDdiRiskCardDTO;
 import java.util.List;
 
 public class PrescriptionDTO {
+    private com.medicine.api.dto.identity.CareOperatorDTO careOperator;
+    public com.medicine.api.dto.identity.CareOperatorDTO getCareOperator() { return careOperator; }
+    public void setCareOperator(com.medicine.api.dto.identity.CareOperatorDTO value) { careOperator = value; }
+
 
     private Long id;
     private Long patientId;
@@ -22,6 +26,7 @@ public class PrescriptionDTO {
     private String ocrConfidence;
     private String ocrRawText;
     private String ocrFailureReason;
+    private List<String> ocrReviewWarnings = List.of();
     private List<AttachmentDTO> attachments;
     private List<ItemDTO> items;
     private List<AdminDdiRiskCardDTO> pendingDdiScreenings;
@@ -152,6 +157,14 @@ public class PrescriptionDTO {
 
     public void setOcrFailureReason(String ocrFailureReason) {
         this.ocrFailureReason = ocrFailureReason;
+    }
+
+    public List<String> getOcrReviewWarnings() {
+        return ocrReviewWarnings;
+    }
+
+    public void setOcrReviewWarnings(List<String> ocrReviewWarnings) {
+        this.ocrReviewWarnings = ocrReviewWarnings;
     }
 
     public List<AttachmentDTO> getAttachments() {

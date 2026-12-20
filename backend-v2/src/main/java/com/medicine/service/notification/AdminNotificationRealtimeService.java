@@ -2,7 +2,10 @@ package com.medicine.service.notification;
 
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.medicine.domain.helporder.HelpOrder;
 import com.medicine.domain.notification.NotificationLog;
+import com.medicine.repository.helporder.HelpOrderMapper;
+import com.medicine.service.helporder.HelpOrderServicePolicy;
 import org.springframework.stereotype.Service;
 import org.springframework.web.socket.TextMessage;
 import org.springframework.web.socket.WebSocketSession;
@@ -10,7 +13,6 @@ import org.springframework.web.socket.WebSocketSession;
 import java.io.IOException;
 import java.util.LinkedHashSet;
 import java.time.ZoneOffset;
-import java.util.HashMap;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -19,17 +21,23 @@ import java.util.concurrent.ConcurrentHashMap;
 public class AdminNotificationRealtimeService {
 
     private final ObjectMapper objectMapper;
+    private final HelpOrderMapper helpOrders;
     private final Map<String, Subscription> sessionSubscriptions = new ConcurrentHashMap<>();
-    private final Map<String, Set<WebSocketSession>> subscriptions = new ConcurrentHashMap<>();
+    private final Map<Subscription, Set<WebSocketSession>> subscriptions = new ConcurrentHashMap<>();
 
-    public AdminNotificationRealtimeService(ObjectMapper objectMapper) {
+    public AdminNotificationRealtimeService(ObjectMapper objectMapper, HelpOrderMapper helpOrders) {
         this.objectMapper = objectMapper;
+        this.helpOrders = helpOrders;
     }
 
     public void register(WebSocketSession session, Long tenantId, String targetType, Long targetId) {
         Subscription subscription = new Subscription(tenantId, targetType, targetId);
         sessionSubscriptions.put(session.getId(), subscription);
-        subscriptions.computeIfAbsent(subscription.key(), ignored -> ConcurrentHashMap.newKeySet()).add(session);
+        subscriptions.compute(subscription, (key, sessions) -> {
+            Set<WebSocketSession> current = sessions == null ? ConcurrentHashMap.newKeySet() : sessions;
+            current.add(session);
+            return current;
+        });
     }
 
     public void unregister(WebSocketSession session) {
@@ -40,14 +48,10 @@ public class AdminNotificationRealtimeService {
         if (subscription == null) {
             return;
         }
-        Set<WebSocketSession> sessions = subscriptions.get(subscription.key());
-        if (sessions == null) {
-            return;
-        }
-        sessions.remove(session);
-        if (sessions.isEmpty()) {
-            subscriptions.remove(subscription.key());
-        }
+        subscriptions.computeIfPresent(subscription, (key, sessions) -> {
+            sessions.remove(session);
+            return sessions.isEmpty() ? null : sessions;
+        });
     }
 
     public NotificationDispatchService.DispatchResult dispatch(NotificationLog log) {
@@ -58,14 +62,14 @@ public class AdminNotificationRealtimeService {
 
         String message;
         try {
-            Map<String, Object> body = new HashMap<>();
-            body.put("logId", log.getId());
-            body.put("businessType", safe(log.getBusinessType()));
-            body.put("businessId", log.getBusinessId());
-            body.put("targetType", safe(log.getTargetType()));
-            body.put("payload", parsePayload(log.getPayloadJson()));
-            body.put("createdAt", log.getCreateTime() == null ? null : log.getCreateTime().toInstant(ZoneOffset.UTC).toString());
-            message = objectMapper.writeValueAsString(body);
+            message = objectMapper.writeValueAsString(Map.of(
+                    "notificationId", log.getId(),
+                    "businessType", safe(log.getBusinessType()),
+                    "businessId", log.getBusinessId(),
+                    "targetType", safe(log.getTargetType()),
+                    "payload", parsePayload(log.getPayloadJson()),
+                    "createdAt", log.getCreateTime() == null ? null : log.getCreateTime().toInstant(ZoneOffset.UTC).toString()
+            ));
         } catch (Exception ex) {
             return NotificationDispatchService.DispatchResult.failed("PAYLOAD_SERIALIZE_FAILED", ex.getMessage());
         }
@@ -93,20 +97,19 @@ public class AdminNotificationRealtimeService {
     }
 
     private Set<WebSocketSession> resolveTargets(NotificationLog log) {
-        if (log == null) {
+        if (log == null || log.getTenantId() == null || log.getBusinessId() == null || log.getTargetId() == null) {
             return Set.of();
         }
-        if (log.getTargetId() != null && log.getTargetId() > 0) {
-            return subscriptions.get(Subscription.key(log.getTenantId(), log.getTargetType(), log.getTargetId()));
-        }
-        if (log.getTargetType() == null || log.getTargetType().isBlank()) {
+        HelpOrder order = helpOrders.selectById(log.getTenantId(), log.getBusinessId());
+        if (order == null) {
             return Set.of();
         }
 
         Set<WebSocketSession> matches = new LinkedHashSet<>();
-        String prefix = log.getTenantId() + ":" + log.getTargetType() + ":";
-        subscriptions.forEach((key, sessions) -> {
-            if (key.startsWith(prefix) && sessions != null) {
+        subscriptions.forEach((subscription, sessions) -> {
+            if (subscription.tenantId().equals(log.getTenantId()) && subscription.targetType().equals(log.getTargetType())
+                    && (log.getTargetId() == 0L || log.getTargetId().equals(subscription.targetId()))
+                    && subscription.canView(order)) {
                 matches.addAll(sessions);
             }
         });
@@ -130,12 +133,12 @@ public class AdminNotificationRealtimeService {
     }
 
     private record Subscription(Long tenantId, String targetType, Long targetId) {
-        private String key() {
-            return key(tenantId, targetType, targetId);
-        }
-
-        private static String key(Long tenantId, String targetType, Long targetId) {
-            return tenantId + ":" + (targetType == null ? "UNKNOWN" : targetType) + ":" + (targetId == null ? 0L : targetId);
+        private boolean canView(HelpOrder order) {
+            return switch (targetType) {
+                case "PHARMACIST" -> HelpOrderServicePolicy.canViewAsPharmacist(order, targetId);
+                case "DOCTOR" -> HelpOrderServicePolicy.canViewAsDoctor(order, targetId);
+                default -> false;
+            };
         }
     }
 }

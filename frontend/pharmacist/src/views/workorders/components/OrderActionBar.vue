@@ -4,6 +4,7 @@
       <el-tag :type="detail.status === 'CLOSED' ? 'success' : 'danger'" size="large" effect="plain">
         {{ detail.status === 'CLOSED' ? '工单已关闭' : '工单已驳回' }}
       </el-tag>
+      <el-input v-if="draft?.text" :model-value="draft.text" aria-label="未提交的工单草稿" type="textarea" readonly />
     </div>
 
     <template v-else>
@@ -83,6 +84,7 @@ import { computed, nextTick, ref, watch } from 'vue'
 const props = defineProps({
   detail: { type: Object, required: true },
   role: { type: String, default: 'pharmacist' },
+  pendingRows: Boolean,
   draft: { type: Object, default: null }
 })
 
@@ -141,10 +143,12 @@ const showEscalate = computed(() =>
 )
 const showReject = computed(() => {
   if (isPharmacist.value) return status.value === 'PHARMACIST_IN_PROGRESS'
+    && !(props.detail.category === 'NEW_MEDICATION_REVIEW' && props.pendingRows)
   return ['WAITING_DOCTOR', 'DOCTOR_IN_PROGRESS'].includes(status.value)
 })
 const showClose = computed(() => {
   if (isPharmacist.value) return status.value === 'PHARMACIST_IN_PROGRESS'
+    && !(props.detail.category === 'NEW_MEDICATION_REVIEW' && props.pendingRows)
   return ['WAITING_DOCTOR', 'DOCTOR_IN_PROGRESS'].includes(status.value)
 })
 const hasActions = computed(() =>
@@ -179,6 +183,7 @@ function cancelAction() {
 async function handleSubmit() {
   submitting.value = true
   try {
+    emit('save-draft', { action: activeAction.value, text: inputText.value })
     emit(activeAction.value, inputText.value)
     activeAction.value = null
     inputText.value = ''

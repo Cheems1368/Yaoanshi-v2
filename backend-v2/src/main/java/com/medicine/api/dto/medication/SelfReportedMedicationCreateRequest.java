@@ -3,6 +3,10 @@ package com.medicine.api.dto.medication;
 import java.util.List;
 
 public class SelfReportedMedicationCreateRequest {
+    private String confirmationToken;
+    public String getConfirmationToken() { return confirmationToken; }
+    public void setConfirmationToken(String confirmationToken) { this.confirmationToken = confirmationToken; }
+
 
     private List<DrugEntry> drugs;
     private String notes;

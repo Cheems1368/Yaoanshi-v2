@@ -6,8 +6,8 @@
         <span>在患者详情页内完成创建、版本更新、启用和任务查看。</span>
       </div>
       <div class="header-actions">
-        <el-button v-if="!readOnly" @click="resetDraft">新建草稿</el-button>
-        <el-button :loading="loading" @click="reloadCurrentPlan">刷新</el-button>
+        <el-button :disabled="saving || activating || loading" v-if="!readOnly" @click="resetDraft">新建草稿</el-button>
+        <el-button :loading="loading" :disabled="busy" @click="reloadCurrentPlan">刷新</el-button>
       </div>
     </div>
 
@@ -21,10 +21,9 @@
         <p>启用时间：{{ displayDate(form.confirmedAt) }}</p>
       </article>
       <article class="summary-card">
-        <span class="card-label">近 7 天任务</span>
+        <span class="card-label">未来 7 天任务</span>
         <strong>{{ taskRows.length }}</strong>
         <p>默认展示今天起 7 天内任务</p>
-        <p>依从报告：{{ adherenceReport ? '已生成' : '待生成' }}</p>
       </article>
     </div>
 
@@ -66,12 +65,17 @@
         <el-button v-if="!readOnly" @click="addItem">新增药品</el-button>
       </div>
       <div class="item-list">
-        <article v-for="(item, index) in form.items" :key="index" class="item-card">
+        <article v-for="(item, index) in form.items" :key="item.rowKey" class="item-card">
+          <div v-if="item.sourceSelfReportedMedicationId" class="source-line">
+            <span>自报 #{{ item.sourceSelfReportedMedicationId }} · 启用成功后转入</span>
+            <el-tag v-if="item.dosage.trim() !== item.sourceDosage" type="warning">剂量已调整，启用前需确认</el-tag>
+            <el-button link v-if="!readOnly" @click="detachSource(item)">解除关联</el-button>
+          </div>
           <div class="item-grid">
-            <el-input v-model="item.drugName" :disabled="readOnly" placeholder="药品名称" />
-            <el-input v-model="item.drugSpec" :disabled="readOnly" placeholder="规格" />
-            <el-input v-model="item.dosage" :disabled="readOnly" placeholder="剂量" />
-            <el-select v-model="item.frequencyCode" :disabled="readOnly" placeholder="频次">
+            <el-input :disabled="readOnly" v-model="item.drugName" @input="onDrugName(item, $event)" placeholder="药品名称" />
+            <el-input :disabled="readOnly" v-model="item.drugSpec" placeholder="规格" />
+            <el-input :disabled="readOnly" v-model="item.dosage" placeholder="剂量" />
+            <el-select :disabled="readOnly" v-model="item.frequencyCode" placeholder="频次">
               <el-option label="QD (每日一次)" value="QD" />
               <el-option label="BID (每日两次)" value="BID" />
               <el-option label="TID (每日三次)" value="TID" />
@@ -79,45 +83,50 @@
               <el-option label="HS (睡前)" value="HS" />
               <el-option label="PRN (必要时)" value="PRN" />
             </el-select>
-            <el-input v-model="item.timePointsText" :disabled="readOnly" placeholder="服药时间，多个用逗号分隔，如 08:00,14:00,20:00" />
-            <el-select v-model="item.mealRelation" :disabled="readOnly" placeholder="与进餐关系">
+            <el-input :disabled="readOnly" v-model="item.timePointsText" placeholder="服药时间，多个用逗号分隔，如 08:00,14:00,20:00" />
+            <el-select :disabled="readOnly" v-model="item.mealRelation" placeholder="与进餐关系">
               <el-option label="餐后" value="AFTER_MEAL" />
               <el-option label="餐前" value="BEFORE_MEAL" />
               <el-option label="不限" value="ANYTIME" />
             </el-select>
-            <el-input v-model="item.route" :disabled="readOnly" placeholder="给药途径，例如 PO" />
-            <el-input v-model="item.instructions" :disabled="readOnly" placeholder="用药说明" />
+            <el-input :disabled="readOnly" v-model="item.route" placeholder="给药途径，例如 PO" />
+            <el-input :disabled="readOnly" v-model="item.instructions" placeholder="用药说明" />
           </div>
           <div class="item-actions">
             <span>药品项 #{{ index + 1 }}</span>
-            <el-button v-if="!readOnly" link type="danger" @click="removeItem(index)">删除</el-button>
+            <el-button link type="danger" v-if="!readOnly" @click="removeItem(index)">删除</el-button>
           </div>
         </article>
       </div>
     </section>
 
     <div v-if="!readOnly" class="plan-actions">
-      <el-button type="primary" :loading="saving" @click="saveDraft">保存草稿</el-button>
-      <el-button type="success" :loading="saving" @click="saveAndActivate">保存并启用</el-button>
-      <el-button v-if="form.id && form.status === 'DRAFT'" type="warning" plain :loading="activating" @click="activateCurrentVersion">
+      <el-button type="primary" :loading="saving" :disabled="busy" @click="saveDraft">保存草稿</el-button>
+      <el-button type="success" :loading="saving" :disabled="busy" @click="saveAndActivate">保存并启用</el-button>
+      <el-button v-if="form.id" type="warning" plain :disabled="busy || form.status !== 'DRAFT'" :loading="activating || (!!pendingCheck && !ddiDialogVisible)" @click="activateCurrentVersion">
         启用当前版本
       </el-button>
-      <el-button v-if="form.id && form.status === 'ACTIVE'" type="danger" plain :loading="activating" @click="stopCurrentVersion">
+      <el-button v-if="form.id && form.status === 'ACTIVE'" type="danger" :disabled="busy" plain :loading="activating" @click="stopCurrentVersion">
         停用当前计划
       </el-button>
     </div>
 
-    <!-- DDI 告警确认对话框 -->
-    <el-dialog v-model="ddiDialogVisible" title="用药风险提示" width="520px" :close-on-click-modal="false">
-      <p class="ddi-dialog-intro">启用该计划前检测到以下药物相互作用风险，请确认后继续：</p>
-      <AdminDdiRiskCardList v-model="expandedDdiAlertKey" :alerts="pendingDdiAlerts" />
+    <el-dialog v-model="choosing" title="选择自报药物对应的计划项" width="520px" @closed="candidate = null">
+      <template v-if="candidate">
+        <p>自报 {{ candidate.drugName }} · {{ candidate.dosage || '未填写剂量' }}</p>
+        <p>选择已有行会保留该行的计划剂量。已关联其他来源的行不可选。</p>
+        <div v-for="item in matchingRows" :key="item.rowKey" class="source-line">
+          <span>第 {{ form.items.indexOf(item) + 1 }} 行 · {{ item.dosage || '未填写剂量' }} · {{ item.frequencyCode }} · {{ item.timePointsText }}</span>
+          <el-button :disabled="!!item.sourceSelfReportedMedicationId" @click="bindSource(item)">选择此行</el-button>
+        </div>
+      </template>
       <template #footer>
-        <el-button @click="ddiDialogVisible = false">取消启用</el-button>
-        <el-button type="warning" :loading="activating" @click="doActivate">已知晓风险，确认启用</el-button>
+        <el-button @click="choosing = false">取消</el-button>
+        <el-button @click="bindSource()">新增一行</el-button>
       </template>
     </el-dialog>
 
-    <el-dialog v-model="conflictDialogVisible" title="未来已服药记录冲突" width="620px" :close-on-click-modal="false">
+    <el-dialog v-model="conflictDialogVisible" title="未来已服药记录冲突" width="620px" :before-close="clearCheck" :close-on-click-modal="false">
       <p>旧计划已有以下未来剂次的有效服药记录。请为新计划每种药选择首次执行时点，并说明原因。</p>
       <ul>
         <li v-for="task in activationConflicts" :key="task.id">{{ task.drugName }}：{{ displayDate(task.scheduledAt) }}</li>
@@ -129,16 +138,27 @@
         <el-form-item label="调整原因"><el-input v-model="conflictReason" type="textarea" :rows="2" /></el-form-item>
       </el-form>
       <template #footer>
-        <el-button @click="conflictDialogVisible = false">取消</el-button>
+        <el-button @click="clearCheck">取消</el-button>
         <el-button type="primary" @click="confirmConflictChoices">继续启用</el-button>
+      </template>
+    </el-dialog>
+
+    <!-- DDI 告警确认对话框 -->
+    <el-dialog v-model="ddiDialogVisible" title="用药风险提示" width="520px" :close-on-click-modal="false" @close="clearCheck">
+      <p class="ddi-dialog-intro">启用该计划前检测到以下药物相互作用风险，请确认后继续：</p>
+      <AdminDdiRiskCardList v-model="expandedDdiAlertKey" :alerts="pendingDdiAlerts" />
+      <template #footer>
+        <el-button @click="clearCheck">取消启用</el-button>
+        <el-button type="warning" :loading="activating" @click="doActivate">已知晓风险，确认启用</el-button>
       </template>
     </el-dialog>
 
     <section class="tasks-section">
       <div class="section-header">
         <h4>未来 7 天任务</h4>
-        <el-button :disabled="!form.id" @click="reloadDerivedData">刷新任务与报表</el-button>
+        <el-button :disabled="!form.id || loading" :loading="tasksLoading" @click="loadTasks(form.id)">刷新任务</el-button>
       </div>
+      <el-alert v-if="tasksError" type="error" :closable="false" :title="tasksError" show-icon />
       <div class="table-scroll pro-table-scroll">
         <el-table :data="taskRows" border table-layout="auto" empty-text="暂无任务">
           <el-table-column prop="scheduledAt" label="计划时间" min-width="180">
@@ -156,37 +176,49 @@
 
     <section class="report-section">
       <div class="section-header">
-        <h4>近 30 天自报按时服药率（按计划）</h4>
-        <div class="header-actions">
-          <el-button :disabled="!form.id" :loading="exporting" @click="downloadAdherence(7)">下载近 7 天 CSV</el-button>
-          <el-button :disabled="!form.id" :loading="exporting" @click="downloadAdherence(30)">下载近 30 天 CSV</el-button>
-        </div>
+        <h4>本计划用药依从性</h4>
+        <el-button :disabled="!adherenceReport || loading" @click="downloadReport">下载 CSV</el-button>
       </div>
-      <pre v-if="adherenceReport" class="report-box">{{ adherenceReport }}</pre>
-      <el-empty v-else description="启用计划后可查看报表摘要" />
+      <template v-if="form.id">
+        <el-radio-group v-model="reportDays" :disabled="loading" aria-label="本计划统计范围" @change="loadReport(form.id)">
+          <el-radio-button :label="7">近 7 天</el-radio-button>
+          <el-radio-button :label="30">近 30 天</el-radio-button>
+        </el-radio-group>
+        <p v-if="reportLoading" role="status">正在加载报表</p>
+        <div v-else-if="reportError" class="report-error">
+          <el-alert type="error" :closable="false" :title="reportError" show-icon />
+          <el-button :disabled="loading" @click="loadReport(form.id)">重试报表</el-button>
+        </div>
+        <template v-else-if="adherenceReport">
+          <AdherenceWindow :stats="adherenceReport.stats" />
+          <p>自报按时服药率：{{ adherenceReport.stats.selfReportedOnTimeRate ? adherenceReport.stats.selfReportedOnTimeRate + '%' : '暂无数据' }}（{{ adherenceReport.stats.onTimeTakenTasks }} / {{ adherenceReport.stats.onTimeDueTasks }}）</p>
+          <p>提前超过 60 分钟：{{ adherenceReport.stats.earlyOver60Minutes }} 次</p>
+        </template>
+      </template>
+      <el-empty v-else description="保存计划后可查看报表" />
     </section>
   </section>
 </template>
 
 <script setup>
-import { computed, reactive, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, reactive, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import AdminDdiRiskCardList from '@/components/ddi/AdminDdiRiskCardList.vue'
+import AdherenceWindow from '@/views/patients/AdherenceWindow.vue'
 import {
   activateMedicationPlan,
-  createMedicationPlan,
+  stopMedicationPlan,
   getMedicationPlanActivationConflicts,
+  createMedicationPlan,
   getMedicationPlan,
   getMedicationPlanAdherenceReport,
   getMedicationPlanDdiCheck,
   getMedicationPlanTasks,
-  updateMedicationPlan,
-  stopMedicationPlan
+  updateMedicationPlan
 } from '@/modules/pharmacist/api/medicationPlans'
 import {
-  getSelfReportedMedicationTransferPrefill,
-  markSelfReportedMedicationTransferred
+  getSelfReportedMedicationTransferPrefill
 } from '@/modules/pharmacist/api/workorders'
 
 const props = defineProps({
@@ -210,20 +242,45 @@ const saving = ref(false)
 const activating = ref(false)
 const errorMessage = ref('')
 const taskRows = ref([])
-const adherenceReport = ref('')
-const exporting = ref(false)
+const tasksLoading = ref(false)
+const tasksError = ref('')
+const reportDays = ref(7)
+const reportLoading = ref(false)
+const reportError = ref('')
+const adherenceReport = shallowRef(null)
+let planRequest = 0
+let tasksRequest = 0
+let reportRequest = 0
 
 const ddiDialogVisible = ref(false)
 const pendingDdiAlerts = ref([])
-const pendingActivatePlanId = ref(null)
-const expandedDdiAlertKey = ref('')
-const pendingTransfer = ref(null)
+const pendingCheck = shallowRef(null)
+const busy = computed(() => loading.value || saving.value || activating.value || !!pendingCheck.value)
+const screeningError = '用药风险筛查未完成，计划未启用，请重试'
 const activationConflicts = ref([])
 const conflictDialogVisible = ref(false)
 const firstExecutionChoices = reactive({})
 const conflictReason = ref('')
+const clearCheck = () => {
+  conflictDialogVisible.value = false
+  pendingCheck.value = null
+  pendingDdiAlerts.value = []
+  ddiDialogVisible.value = false
+}
+let disposed = false
+onBeforeUnmount(() => {
+  disposed = true
+  clearCheck()
+})
+const expandedDdiAlertKey = ref('')
+let rowKey = 0
+let savedForm = ''
+const candidate = ref(null)
+const choosing = ref(false)
+const matchingRows = computed(() => form.items.filter(item => item.drugName.trim() === candidate.value?.drugName?.trim()))
 
 const createEmptyItem = () => ({
+  rowKey: ++rowKey,
   drugName: '',
   drugSpec: '',
   dosage: '',
@@ -255,8 +312,11 @@ const currentPlanLabel = computed(() => {
 })
 
 const hydratePlan = (plan) => {
-  Object.keys(firstExecutionChoices).forEach((key) => delete firstExecutionChoices[key])
-  conflictReason.value = ''
+  clearCheck()
+  if (form.id !== plan?.id) {
+    clearDerivedData()
+    reportDays.value = 7
+  }
   form.id = plan?.id || null
   form.versionNo = plan?.versionNo || null
   form.status = plan?.status || 'DRAFT'
@@ -268,23 +328,28 @@ const hydratePlan = (plan) => {
   form.confirmedAt = plan?.confirmedAt || ''
   form.items = plan?.items?.length
     ? plan.items.map((item) => ({
+        rowKey: ++rowKey,
         id: item.id,
+        sourceSelfReportedMedicationId: plan.status === 'DRAFT' ? item.sourceSelfReportedMedicationId : null,
+        sourceDosage: item.sourceDosage ?? null,
+        sourceName: item.drugName,
         drugName: item.drugName || '',
         drugSpec: item.drugSpec || '',
         dosage: item.dosage || '',
         frequencyCode: item.frequencyCode || 'BID',
-        timePointsText: Array.isArray(item.timePoints) ? item.timePoints.join(',') : item.timePointsText || '',
+        timePointsText: Array.isArray(item.timePoints) ? item.timePoints.join(',') : '',
         mealRelation: item.mealRelation || 'AFTER_MEAL',
         route: item.route || 'PO',
         instructions: item.instructions || ''
       }))
     : [createEmptyItem()]
+  savedForm = JSON.stringify(form)
+  choosing.value = false
+  candidate.value = null
 }
 
 const resetDraft = () => {
   errorMessage.value = ''
-  taskRows.value = []
-  adherenceReport.value = ''
   hydratePlan({
     status: 'DRAFT',
     sourceType: 'MANUAL',
@@ -293,68 +358,72 @@ const resetDraft = () => {
   })
 }
 
-const applyTransferPrefill = async () => {
-  const workOrderId = route.query.workOrderId
-  const selfReportedMedicationId = route.query.selfReportedMedicationId
-  if (!workOrderId || !selfReportedMedicationId || pendingTransfer.value) {
-    return
+const detachSource = item => {
+  item.sourceSelfReportedMedicationId = null
+  item.sourceDosage = null
+  item.sourceName = null
+}
+
+const onDrugName = (item, name) => {
+  if (item.sourceSelfReportedMedicationId && item.sourceName.trim() !== name.trim()) {
+    detachSource(item)
+    ElMessage.warning('药名已修改，已解除自报关联')
   }
+}
 
+const bindSource = existing => {
+  const source = candidate.value
+  if (!source || existing?.sourceSelfReportedMedicationId) return
+  const target = existing || (form.items.length === 1 && !form.items[0].drugName ? form.items[0] : null)
+  const item = target || createEmptyItem()
+  if (!existing) {
+    item.drugName = source.drugName
+    item.dosage = source.dosage || ''
+  }
+  item.sourceSelfReportedMedicationId = source.selfReportedMedicationId
+  item.sourceDosage = source.dosage ?? null
+  item.sourceName = source.drugName
+  if (!target) form.items.push(item)
+  if (!form.planName) form.planName = '自报药物转入计划'
+  choosing.value = false
+  candidate.value = null
+  ElMessage.info('已关联自报来源，启用计划后完成转入')
+}
+
+const applyTransferPrefill = async () => {
+  if (props.readOnly) return
+  const { workOrderId, selfReportedMedicationId } = route.query
+  if (!workOrderId || !selfReportedMedicationId) return
+  const version = form.id
   try {
-    const response = await getSelfReportedMedicationTransferPrefill(workOrderId, selfReportedMedicationId)
-    const prefill = response.data
-    if (String(prefill.patientId) !== String(props.patientId)) {
-      throw new Error('自报药物与当前患者不匹配')
+    const { data } = await getSelfReportedMedicationTransferPrefill(workOrderId, selfReportedMedicationId)
+    if (disposed || form.id !== version || route.query.selfReportedMedicationId !== selfReportedMedicationId) return
+    if (String(data.patientId) !== String(props.patientId) || String(data.selfReportedMedicationId) !== selfReportedMedicationId) {
+      throw new Error('自报药物与当前患者或来源不匹配')
     }
-
-    let itemIndex = form.items.findIndex((item) => item.drugName?.trim() === prefill.drugName?.trim())
-    if (itemIndex < 0) {
-      const target = form.items.length === 1 && !form.items[0].drugName ? form.items[0] : createEmptyItem()
-      if (target !== form.items[0]) {
-        form.items.push(target)
-      }
-      itemIndex = form.items.indexOf(target)
-      target.drugName = prefill.drugName || ''
-      target.dosage = prefill.dosage || ''
+    const index = form.items.findIndex(item => item.sourceSelfReportedMedicationId === data.selfReportedMedicationId)
+    if (index >= 0) {
+      ElMessage.info(`该自报已关联第 ${index + 1} 行`)
+    } else {
+      candidate.value = data
+      if (matchingRows.value.length) choosing.value = true
+      else bindSource()
     }
-    if (!form.planName) {
-      form.planName = '自报药物转入计划'
-    }
-    pendingTransfer.value = { workOrderId, selfReportedMedicationId, itemIndex }
-    ElMessage.info('已预填自报药物，保存计划后将自动完成状态回写')
+    const query = { ...route.query }
+    delete query.workOrderId
+    delete query.selfReportedMedicationId
+    await router.replace({ query })
   } catch (error) {
     errorMessage.value = error.message || '自报药物预填失败，请返回工单重试'
   }
 }
 
-const completePendingTransfer = async (plan) => {
-  if (!pendingTransfer.value) {
-    return
-  }
-  const context = pendingTransfer.value
-  const planItemId = plan?.items?.[context.itemIndex]?.id
-  if (!planItemId) {
-    throw new Error('用药计划已保存，但未找到对应计划项，未回写自报药物状态')
-  }
-  try {
-    await markSelfReportedMedicationTransferred(
-      context.workOrderId,
-      context.selfReportedMedicationId,
-      planItemId
-    )
-  } catch (error) {
-    throw new Error(`用药计划已保存，但自报药物状态回写失败：${error.message || '请返回工单重试'}`)
-  }
-  pendingTransfer.value = null
-  const query = { ...route.query }
-  delete query.workOrderId
-  delete query.selfReportedMedicationId
-  await router.replace({ query })
-  ElMessage.success('自报药物已转入正式用药计划')
-}
-
 const loadPlan = async (planId) => {
+  const request = ++planRequest
+  clearCheck()
+  clearDerivedData()
   if (!planId) {
+    loading.value = false
     resetDraft()
     await applyTransferPrefill()
     return
@@ -363,67 +432,107 @@ const loadPlan = async (planId) => {
   errorMessage.value = ''
   try {
     const response = await getMedicationPlan(planId)
+    if (disposed || request !== planRequest) return
     hydratePlan(response.data)
-    await loadDerivedData(response.data.id)
+    loadDerivedData(response.data.id)
   } catch (error) {
-    errorMessage.value = error.message || '用药计划加载失败，请稍后重试'
+    if (disposed || request !== planRequest) return
     resetDraft()
+    errorMessage.value = error.message || '用药计划加载失败，请稍后重试'
   } finally {
-    loading.value = false
+    if (request === planRequest) loading.value = false
   }
   await applyTransferPrefill()
 }
 
-const loadDerivedData = async (planId) => {
-  if (!planId) {
-    taskRows.value = []
-    adherenceReport.value = ''
-    return
-  }
-  const dateFrom = formatDateOnly(new Date())
-  const dateTo = offsetShanghaiDate(dateFrom, 6)
-  const reportFrom = offsetShanghaiDate(dateFrom, -29)
-  const [tasksResponse, reportResponse] = await Promise.all([
-    getMedicationPlanTasks(planId, { dateFrom, dateTo }),
-    getMedicationPlanAdherenceReport(planId, { dateFrom: reportFrom, dateTo: dateFrom })
-  ])
-  taskRows.value = tasksResponse.data || []
-  adherenceReport.value = reportResponse.data || ''
+const clearDerivedData = () => {
+  tasksRequest++
+  reportRequest++
+  taskRows.value = []
+  tasksLoading.value = false
+  tasksError.value = ''
+  adherenceReport.value = null
+  reportLoading.value = false
+  reportError.value = ''
 }
 
-const downloadAdherence = async (days) => {
-  if (!form.id) return
-  const planId = form.id
-  const dateTo = formatDateOnly(new Date())
-  const dateFrom = offsetShanghaiDate(dateTo, 1 - days)
-  exporting.value = true
+const loadDerivedData = (planId) => {
+  loadTasks(planId)
+  loadReport(planId)
+}
+
+const loadTasks = async (planId) => {
+  if (!planId) return
+  const request = ++tasksRequest
+  tasksLoading.value = true
+  tasksError.value = ''
+  const today = new Date()
+  const dateFrom = formatDateOnly(today)
+  const dateTo = formatDateOnly(new Date(today.getTime() + 6 * 24 * 60 * 60 * 1000))
   try {
-    const response = await getMedicationPlanAdherenceReport(planId, { dateFrom, dateTo })
-    if (form.id !== planId) return
-    const blob = new Blob(['\uFEFF', response.data || ''], { type: 'text/csv;charset=utf-8' })
-    const url = URL.createObjectURL(blob)
-    const link = document.createElement('a')
-    link.href = url
-    link.download = `adherence-plan-${planId}-${days}d-${dateTo}.csv`
-    link.click()
-    URL.revokeObjectURL(url)
-  } catch (error) {
-    errorMessage.value = error.message || '依从性报表下载失败'
+    const { data } = await getMedicationPlanTasks(planId, { dateFrom, dateTo })
+    if (!disposed && request === tasksRequest) taskRows.value = data || []
+  } catch {
+    if (!disposed && request === tasksRequest) tasksError.value = '任务加载失败，请重试'
   } finally {
-    exporting.value = false
+    if (request === tasksRequest) tasksLoading.value = false
   }
+}
+
+const reportCountFields = ['totalTasks', 'completedTasks', 'missedTasks', 'skippedTasks', 'unrecordedTasks', 'reviewTasks']
+
+const parseReport = (csv, planId) => {
+  const [header, row, extra] = csv.trim().split(/\r?\n/)
+  if (!row || extra) return null
+  const values = row.split(',')
+  const fields = header.split(',')
+  if (values.length !== fields.length) return null
+  const stats = Object.fromEntries(fields.map((key, index) => [key, values[index]]))
+  if (stats.planId !== String(planId) || !stats.from || !stats.to || Number.isNaN(Date.parse(stats.asOf))) return null
+  for (const key of reportCountFields) {
+    if (!/^\d+$/.test(stats[key])) return null
+    stats[key] = Number(stats[key])
+  }
+  if (stats.totalTasks > 0 && (!stats.adherenceRate || !Number.isFinite(Number(stats.adherenceRate)))) return null
+  return stats
+}
+
+const loadReport = async (planId) => {
+  if (!planId) return
+  const request = ++reportRequest
+  const days = reportDays.value
+  adherenceReport.value = null
+  reportLoading.value = true
+  reportError.value = ''
+  try {
+    const { data: csv } = await getMedicationPlanAdherenceReport(planId, days)
+    if (disposed || request !== reportRequest || form.id !== planId || reportDays.value !== days) return
+    const stats = typeof csv === 'string' && parseReport(csv, planId)
+    if (!stats) {
+      reportError.value = '报表格式异常，请重试'
+      return
+    }
+    adherenceReport.value = { csv, stats, days, planId }
+  } catch {
+    if (!disposed && request === reportRequest) reportError.value = '报表加载失败，请重试'
+  } finally {
+    if (request === reportRequest) reportLoading.value = false
+  }
+}
+
+const downloadReport = () => {
+  const report = adherenceReport.value
+  if (!report || report.planId !== form.id || report.days !== reportDays.value || loading.value) return
+  const url = URL.createObjectURL(new Blob([report.csv], { type: 'text/csv;charset=utf-8' }))
+  const link = document.createElement('a')
+  link.href = url
+  link.download = `adherence-plan-${report.planId}-${report.days}d.csv`
+  link.click()
+  setTimeout(() => URL.revokeObjectURL(url), 0)
 }
 
 const reloadCurrentPlan = async () => {
   await loadPlan(props.latestPlanId || form.id)
-}
-
-const reloadDerivedData = async () => {
-  try {
-    await loadDerivedData(form.id)
-  } catch (error) {
-    errorMessage.value = error.message || '计划任务加载失败，请稍后重试'
-  }
 }
 
 const addItem = () => {
@@ -441,6 +550,7 @@ const removeItem = (index) => {
 const buildPayload = (status) => {
   const items = form.items
     .map((item, index) => ({
+      sourceSelfReportedMedicationId: item.sourceSelfReportedMedicationId || null,
       drugName: item.drugName?.trim() || '',
       drugSpec: item.drugSpec?.trim() || '',
       dosage: item.dosage?.trim() || '',
@@ -486,8 +596,7 @@ const persistPlan = async (status) => {
       : await createMedicationPlan(payload)
     hydratePlan(response.data)
     emit('plan-updated', response.data)
-    await completePendingTransfer(response.data)
-    await loadDerivedData(response.data.id)
+    loadDerivedData(response.data.id)
     ElMessage.success(status === 'ACTIVE' ? '用药计划已保存并启用' : '用药计划草稿已保存')
   } catch (error) {
     errorMessage.value = error.message || '用药计划保存失败，请稍后重试'
@@ -501,49 +610,88 @@ const saveDraft = async () => {
 }
 
 const saveAndActivate = async () => {
-  // Save as draft first to get an id, then run DDI check before activating
+  if (busy.value) return
   saving.value = true
   errorMessage.value = ''
+  const patientId = props.patientId
+  let savedId
   try {
     const payload = buildPayload('DRAFT')
     const response = form.id
       ? await updateMedicationPlan(form.id, payload)
       : await createMedicationPlan(payload)
+    if (disposed || patientId !== props.patientId) return
+    savedId = response.data.id
     hydratePlan(response.data)
     emit('plan-updated', response.data)
-    await completePendingTransfer(response.data)
+    loadDerivedData(response.data.id)
   } catch (error) {
     errorMessage.value = error.message || '用药计划保存失败，请稍后重试'
-    saving.value = false
     return
   } finally {
     saving.value = false
   }
-  // Now trigger activation with DDI check
-  await activateCurrentVersion()
+  if (savedId === form.id && patientId === props.patientId) await activateCurrentVersion()
 }
 
 const activateCurrentVersion = async () => {
-  if (!form.id) return
-  errorMessage.value = ''
-  try {
-    const [ddiRes, conflictRes] = await Promise.all([
-      getMedicationPlanDdiCheck(form.id),
-      getMedicationPlanActivationConflicts(form.id)
-    ])
-    const alerts = ddiRes.data?.alerts ?? []
-    pendingDdiAlerts.value = alerts
-    activationConflicts.value = conflictRes.data || []
-    Object.keys(firstExecutionChoices).forEach((key) => delete firstExecutionChoices[key])
-    conflictReason.value = ''
-    expandedDdiAlertKey.value = ''
-    pendingActivatePlanId.value = form.id
-    if (activationConflicts.value.length) conflictDialogVisible.value = true
-    else if (alerts.length) ddiDialogVisible.value = true
-    else await doActivate()
-  } catch (error) {
-    errorMessage.value = error.message || '用药风险检查失败，请稍后重试'
+  if (disposed || !form.id || busy.value) return
+  if (savedForm !== JSON.stringify(form)) {
+    errorMessage.value = '计划有未保存的修改，请先保存草稿或选择保存并启用'
+    return
   }
+  const check = { planId: form.id, dosageConfirmations: [] }
+  pendingCheck.value = check
+  errorMessage.value = ''
+  for (const item of form.items) {
+    if (!item.sourceSelfReportedMedicationId || item.dosage === item.sourceDosage) continue
+    try {
+      await ElMessageBox.confirm(
+        `${item.drugName}（自报 #${item.sourceSelfReportedMedicationId}）原剂量：${item.sourceDosage || '未填写'}，计划剂量：${item.dosage}`,
+        '确认剂量调整', { confirmButtonText: '确认剂量', cancelButtonText: '取消启用', type: 'warning' }
+      )
+    } catch {
+      if (pendingCheck.value === check) clearCheck()
+      return
+    }
+    if (pendingCheck.value !== check) return
+    check.dosageConfirmations.push({
+      planItemId: item.id, sourceSelfReportedMedicationId: item.sourceSelfReportedMedicationId,
+      originalDosage: item.sourceDosage, targetDosage: item.dosage
+    })
+  }
+  let alerts
+  try {
+    const [response, conflicts] = await Promise.all([
+      getMedicationPlanDdiCheck(check.planId),
+      getMedicationPlanActivationConflicts(check.planId)
+    ])
+    if (pendingCheck.value !== check) return
+    if (!Array.isArray(conflicts.data)) throw new Error(screeningError)
+    activationConflicts.value = conflicts.data
+    Object.keys(firstExecutionChoices).forEach(key => delete firstExecutionChoices[key])
+    conflictReason.value = ''
+    alerts = response.data?.alerts
+    check.expectedActivePlanId = response.data?.expectedActivePlanId ?? null
+  } catch (error) {
+    if (pendingCheck.value === check && error.response?.data?.code === 409) {
+      clearCheck()
+      errorMessage.value = error.response.data.msg
+      return
+    }
+    // A failed request and an incomplete result both require a fresh check.
+  }
+  if (pendingCheck.value !== check) return
+  if (!Array.isArray(alerts) || alerts.some(alert => typeof alert?.cardKey !== 'string' || !alert.cardKey.trim())) {
+    clearCheck()
+    errorMessage.value = screeningError
+    return
+  }
+  pendingDdiAlerts.value = alerts
+  expandedDdiAlertKey.value = ''
+  if (activationConflicts.value.length) conflictDialogVisible.value = true
+  else if (alerts.length) ddiDialogVisible.value = true
+  else await doActivate()
 }
 
 const confirmConflictChoices = async () => {
@@ -557,22 +705,34 @@ const confirmConflictChoices = async () => {
 }
 
 const doActivate = async () => {
-  ddiDialogVisible.value = false
-  if (!form.id || form.id !== pendingActivatePlanId.value) return
+  const acknowledgedRiskKeys = pendingDdiAlerts.value.map(alert => alert.cardKey)
+  const { planId, dosageConfirmations, expectedActivePlanId } = pendingCheck.value || {}
+  clearCheck()
+  if (!planId || planId !== form.id || activating.value) return
   activating.value = true
   errorMessage.value = ''
   try {
-    const response = await activateMedicationPlan(form.id, {
-      acknowledgedRiskKeys: pendingDdiAlerts.value.map((alert) => alert.cardKey),
-      firstExecutionAtByItemId: Object.fromEntries(form.items.map((item) => [item.id, toIsoString(firstExecutionChoices[item.id])])),
+    const response = await activateMedicationPlan(planId, {
+      dosageConfirmations,
+      expectedActivePlanId,
+      acknowledgedRiskKeys,
+      firstExecutionAtByItemId: activationConflicts.value.length
+        ? Object.fromEntries(form.items.map(item => [item.id, toIsoString(firstExecutionChoices[item.id])]))
+        : {},
       conflictReason: conflictReason.value.trim()
     })
+    if (planId !== form.id) return
     hydratePlan(response.data)
-    await loadDerivedData(response.data.id)
+    loadDerivedData(response.data.id)
     emit('plan-updated', response.data)
     ElMessage.success('当前版本已启用')
   } catch (error) {
-    errorMessage.value = error.message || '计划启用失败，请稍后重试'
+    if (disposed || planId !== form.id) return
+    const problem = error.response?.data
+    if (problem?.code === 409) await loadPlan(planId)
+    errorMessage.value = error.response?.data?.code === 40038 || error.message === 'MED_PLAN_DDI_SCREENING_FAILED'
+      ? screeningError
+      : problem?.msg || error.message || '计划启用失败，请稍后重试'
   } finally {
     activating.value = false
   }
@@ -583,7 +743,7 @@ const stopCurrentVersion = async () => {
   try {
     const response = await stopMedicationPlan(form.id)
     hydratePlan(response.data)
-    await loadDerivedData(response.data.id)
+    loadDerivedData(response.data.id)
     emit('plan-updated', response.data)
   } catch (error) {
     errorMessage.value = error.message || '停用计划失败'
@@ -595,7 +755,7 @@ const stopCurrentVersion = async () => {
 const displayDate = (value) => {
   if (!value) return '--'
   const date = new Date(value)
-  return Number.isNaN(date.getTime()) ? value : date.toLocaleString('zh-CN', { hour12: false, timeZone: 'Asia/Shanghai' })
+  return Number.isNaN(date.getTime()) ? value : date.toLocaleString('zh-CN', { hourCycle: 'h23', timeZone: 'Asia/Shanghai' })
 }
 
 const statusText = (status) => {
@@ -664,28 +824,33 @@ const toPickerValue = (value) => {
   }).format(date)
 }
 
-const formatDateOnly = (date) => {
-  return new Intl.DateTimeFormat('sv-SE', {
-    timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit'
-  }).format(date)
-}
+const taskPreviewDateFormat = new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit'
+})
+const formatDateOnly = (date) => taskPreviewDateFormat.format(date)
 
-const offsetShanghaiDate = (date, days) => {
-  const instant = new Date(`${date}T00:00:00+08:00`)
-  instant.setUTCDate(instant.getUTCDate() + days)
-  return formatDateOnly(instant)
-}
+watch(form, () => {
+  if (pendingCheck.value) clearCheck()
+}, { flush: 'sync' })
 
 watch(
   () => props.latestPlanId,
   async (planId) => {
-    await loadPlan(planId)
+    if (loading.value || !planId || planId !== form.id) await loadPlan(planId)
   },
   { immediate: true }
 )
 </script>
 
 <style lang="scss" scoped>
+.source-line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
 .panel {
   min-width: 0;
   display: grid;
@@ -752,8 +917,7 @@ watch(
 }
 
 .summary-card,
-.item-card,
-.report-box {
+.item-card {
   padding: 16px;
   border: 1px solid var(--pro-border-color);
   border-radius: var(--pro-radius-md);
@@ -766,11 +930,18 @@ watch(
   gap: 8px;
 }
 
-.report-box {
+.report-section,
+.report-error {
+  display: grid;
+  gap: 12px;
+}
+
+.report-error {
+  justify-items: start;
+}
+
+.report-section p {
   margin: 0;
-  overflow: auto;
-  white-space: pre-wrap;
-  font-family: Consolas, Monaco, monospace;
 }
 
 @media (max-width: 1024px) {

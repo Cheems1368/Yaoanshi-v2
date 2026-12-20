@@ -29,12 +29,15 @@ const CATEGORY_TEXT = {
 }
 
 const EVENT_TEXT = {
+  DDI_RESCREEN: '药师重新筛查',
   SUBMITTED: '患者提交',
   PATIENT_REPLY: '患者追问',
   ASSIGNED: '药师认领',
   PHARMACIST_REPLY: '药师回复',
   ESCALATED_TO_DOCTOR: '升级医生',
   DOCTOR_REPLY: '医生回复',
+  DOCTOR_DECISION: '医生结论',
+  EMERGENCY_ARCHIVED: '已登记线下急救提醒并归档',
   REJECTED: '工单驳回',
   CLOSED: '工单关闭'
 }
@@ -46,13 +49,19 @@ export function statusTagType(status) {
   return 'primary'
 }
 
-export function statusText(status, role = 'pharmacist') {
+export function statusText(status, role = 'pharmacist', emergency = false) {
+  if (emergency) return ['CLOSED', 'REJECTED'].includes(status) ? '记录已结束' : '待登记线下提醒'
   const map = role === 'doctor' ? STATUS_TEXT_DOCTOR : STATUS_TEXT_PHARMACIST
   return map[status] || status
 }
 
 export function categoryText(category) {
   return CATEGORY_TEXT[category] || category
+}
+
+export function eventContent(event) {
+  if (event.eventType !== 'DDI_RESCREEN') return event.content
+  return event.content === 'COMPLETED' ? '筛查已完成' : '筛查未完成，等待复核'
 }
 
 export function eventText(eventType) {
@@ -89,6 +98,7 @@ export function useWorkOrders(role, api) {
   const selectedId = ref(null)
   const detail = ref(null)
   const detailLoading = ref(false)
+  let detailVersion = 0
 
   const drafts = reactive(new Map())
   const unreadIds = reactive(new Set())
@@ -108,31 +118,37 @@ export function useWorkOrders(role, api) {
   }
 
   async function loadDetail(id) {
+    if (selectedId.value !== id) return
+    const version = ++detailVersion
     detailLoading.value = true
     try {
       const response = await api.getWorkOrderDetail(id)
-      detail.value = response.data
+      if (version === detailVersion) detail.value = response.data
+    } catch (error) {
+      if (version === detailVersion) detail.value = null
+      throw error
     } finally {
-      detailLoading.value = false
+      if (version === detailVersion) detailLoading.value = false
     }
   }
 
   async function selectOrder(id) {
+    if (selectedId.value !== id) detail.value = null
     selectedId.value = id
     unreadIds.delete(id)
     await loadDetail(id)
-    router.replace({ query: { ...route.query, id } })
+    if (selectedId.value === id) router.replace({ query: { ...route.query, id } })
   }
 
   async function claim(id) {
     if (!api.claimWorkOrder) return
-    await api.claimWorkOrder(id)
+    if (!await submitAction(id, () => api.claimWorkOrder(id))) return false
     ElMessage.success('工单已认领')
     await refreshAfterAction(id)
   }
 
   async function reply(id, content) {
-    await api.replyWorkOrder(id, { content })
+    if (!await submitAction(id, () => api.replyWorkOrder(id, { content }))) return false
     ElMessage.success('回复已提交')
     clearDraft(id)
     await refreshAfterAction(id)
@@ -140,24 +156,36 @@ export function useWorkOrders(role, api) {
 
   async function escalate(id, note) {
     if (!api.escalateWorkOrder) return
-    await api.escalateWorkOrder(id, { note: note || '' })
+    if (!await submitAction(id, () => api.escalateWorkOrder(id, { note: note || '' }))) return false
     ElMessage.success('已升级到医生队列')
     clearDraft(id)
     await refreshAfterAction(id)
   }
 
   async function reject(id, reason) {
-    await api.rejectWorkOrder(id, { reason })
+    if (!await submitAction(id, () => api.rejectWorkOrder(id, { reason }))) return false
     ElMessage.success('工单已驳回')
     clearDraft(id)
     await refreshAfterAction(id)
   }
 
   async function close(id, note) {
-    await api.closeWorkOrder(id, { note: note || '' })
+    if (!await submitAction(id, () => api.closeWorkOrder(id, { note: note || '' }))) return false
     ElMessage.success('工单已关闭')
     clearDraft(id)
     await refreshAfterAction(id)
+  }
+
+  async function submitAction(id, submit) {
+    try {
+      await submit()
+      return true
+    } catch (error) {
+      if ([40010, 40011, 40037].includes(error.code)) {
+        await Promise.allSettled([loadOrders(), selectedId.value === id ? loadDetail(id) : undefined])
+      }
+      return false
+    }
   }
 
   async function refreshAfterAction(id) {

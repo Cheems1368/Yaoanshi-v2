@@ -65,7 +65,7 @@ public interface SelfReportedMedicationMapper {
                    creator, create_time, updater, update_time, deleted, tenant_id
             FROM self_reported_medication
             WHERE tenant_id = #{tenantId} AND work_order_id = #{workOrderId} AND deleted = 0
-            ORDER BY create_time ASC
+            ORDER BY create_time ASC, id ASC
             """)
     List<SelfReportedMedication> selectByWorkOrderId(@Param("tenantId") Long tenantId,
                                                       @Param("workOrderId") Long workOrderId);
@@ -78,6 +78,27 @@ public interface SelfReportedMedicationMapper {
             WHERE tenant_id = #{tenantId} AND id = #{id} AND deleted = 0
             """)
     int update(SelfReportedMedication record);
+
+    @Select("SELECT * FROM self_reported_medication WHERE tenant_id = #{tenantId} AND id = #{id} AND deleted = 0 FOR UPDATE")
+    SelfReportedMedication lockSource(@Param("tenantId") Long tenantId, @Param("id") Long id);
+
+    @Update("""
+            UPDATE self_reported_medication
+            SET status = 'TRANSFERRED', transferred_plan_item_id = #{transferredPlanItemId},
+                updater = #{updater}, update_time = #{updateTime}
+            WHERE tenant_id = #{tenantId} AND patient_id = #{patientId} AND id = #{id}
+              AND work_order_id = #{workOrderId} AND status IN ('ACTIVE','PENDING')
+              AND transferred_plan_item_id IS NULL AND deleted = 0
+            """)
+    int transfer(SelfReportedMedication record);
+
+    @Update("""
+            UPDATE self_reported_medication
+            SET deleted = 1, updater = #{updater}, update_time = #{updateTime}
+            WHERE tenant_id = #{tenantId} AND id = #{id} AND status = 'PENDING' AND deleted = 0
+            """)
+    int softDelete(@Param("tenantId") Long tenantId, @Param("id") Long id,
+                   @Param("updater") String updater, @Param("updateTime") java.time.LocalDateTime updateTime);
 
     /** Count PENDING records for a given work order (used to detect if all withdrawn) */
     @Select("""

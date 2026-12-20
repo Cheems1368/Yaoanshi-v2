@@ -15,7 +15,7 @@ vi.mock('vue-router', () => ({ useRouter: () => ({ replace: mocks.replace }) }))
 vi.mock('@/app/session', () => ({ patientSession: {
   getAccountSubject: () => mocks.subject, getMobile: () => '13800000201', setMobile: vi.fn(),
   setBindingStatus: mocks.setBindingStatus, setActivePlanStatus: mocks.setActivePlanStatus,
-  ensureDeviceId: () => 'test-device'
+  startLogin: vi.fn(), ensureDeviceId: () => 'test-device'
 } }))
 vi.mock('@/modules/patient/api/mvp', () => ({
   patientService: { getCurrentPatient: mocks.getCurrentPatient, bindPatient: mocks.bindPatient, updateProfile: mocks.updateProfile },

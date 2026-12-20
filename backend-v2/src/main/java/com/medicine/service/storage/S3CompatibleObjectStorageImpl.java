@@ -1,5 +1,6 @@
 package com.medicine.service.storage;
 
+import com.medicine.common.exception.BusinessException;
 import com.medicine.config.ObjectStorageProperties;
 import jakarta.annotation.PostConstruct;
 import org.slf4j.Logger;
@@ -8,6 +9,7 @@ import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 import software.amazon.awssdk.core.sync.ResponseTransformer;
+import software.amazon.awssdk.core.exception.SdkClientException;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.regions.Region;
@@ -15,9 +17,9 @@ import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.S3Configuration;
 import software.amazon.awssdk.services.s3.model.*;
 import software.amazon.awssdk.services.s3.presigner.S3Presigner;
-import software.amazon.awssdk.services.s3.presigner.model.GetObjectPresignRequest;
 import software.amazon.awssdk.services.s3.presigner.model.PutObjectPresignRequest;
 
+import java.io.IOException;
 import java.net.URI;
 import java.time.Duration;
 
@@ -71,7 +73,7 @@ public class S3CompatibleObjectStorageImpl implements S3CompatibleObjectStorage 
             s3Client.createBucket(CreateBucketRequest.builder().bucket(props.getBucket()).build());
             log.info("Bucket '{}' created.", props.getBucket());
         } catch (Exception e) {
-            log.warn("Could not verify bucket '{}': {}", props.getBucket(), e.getMessage());
+            log.warn("Could not verify the configured object storage bucket");
         }
     }
 
@@ -85,20 +87,11 @@ public class S3CompatibleObjectStorageImpl implements S3CompatibleObjectStorage 
                 .signatureDuration(Duration.ofSeconds(DEFAULT_EXPIRY_SECONDS))
                 .putObjectRequest(putRequest)
                 .build();
-        return presigner.presignPutObject(presignRequest).url().toString();
-    }
-
-    @Override
-    public String createPresignedDownloadUrl(String objectKey, Duration signatureDuration) {
-        var getRequest = GetObjectRequest.builder()
-                .bucket(props.getBucket())
-                .key(objectKey)
-                .build();
-        var presignRequest = GetObjectPresignRequest.builder()
-                .signatureDuration(signatureDuration == null ? Duration.ofSeconds(DEFAULT_EXPIRY_SECONDS) : signatureDuration)
-                .getObjectRequest(getRequest)
-                .build();
-        return presigner.presignGetObject(presignRequest).url().toString();
+        try {
+            return presigner.presignPutObject(presignRequest).url().toString();
+        } catch (SdkClientException ex) {
+            throw new BusinessException(503, "ATTACHMENT_STORAGE_UNAVAILABLE");
+        }
     }
 
     @Override
@@ -113,6 +106,43 @@ public class S3CompatibleObjectStorageImpl implements S3CompatibleObjectStorage 
     @Override
     public void deleteObject(String objectKey) {
         s3Client.deleteObject(DeleteObjectRequest.builder().bucket(props.getBucket()).key(objectKey).build());
+    }
+
+    @Override
+    public byte[] readAttachmentBytes(String objectKey, int maxBytes) {
+        var request = GetObjectRequest.builder().bucket(props.getBucket()).key(objectKey).build();
+        try (var input = s3Client.getObject(request)) {
+            if (input.response().contentLength() > maxBytes) {
+                input.abort();
+                return null;
+            }
+            byte[] bytes = input.readNBytes(maxBytes + 1);
+            return bytes.length <= maxBytes ? bytes : null;
+        } catch (S3Exception ex) {
+            if (ex.statusCode() == 404) {
+                return null;
+            }
+            throw new BusinessException(503, "ATTACHMENT_STORAGE_UNAVAILABLE");
+        } catch (IOException | SdkClientException ex) {
+            throw new BusinessException(503, "ATTACHMENT_STORAGE_UNAVAILABLE");
+        }
+    }
+
+    @Override
+    public void requireUploadedSize(String objectKey, long expectedBytes) {
+        var request = HeadObjectRequest.builder().bucket(props.getBucket()).key(objectKey).build();
+        try {
+            if (s3Client.headObject(request).contentLength() != expectedBytes) {
+                throw new BusinessException(400, "ATTACHMENT_UPLOAD_SIZE_MISMATCH");
+            }
+        } catch (S3Exception ex) {
+            if (ex.statusCode() == 404) {
+                throw new BusinessException(400, "ATTACHMENT_UPLOAD_NOT_FOUND");
+            }
+            throw new BusinessException(503, "ATTACHMENT_STORAGE_UNAVAILABLE");
+        } catch (SdkClientException ex) {
+            throw new BusinessException(503, "ATTACHMENT_STORAGE_UNAVAILABLE");
+        }
     }
 
     private String resolvePublicEndpoint() {

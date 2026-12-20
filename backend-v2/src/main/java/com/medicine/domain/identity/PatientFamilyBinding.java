@@ -69,4 +69,17 @@ public class PatientFamilyBinding extends BaseEntity {
     public void setUnboundReason(String unboundReason) {
         this.unboundReason = unboundReason;
     }
+
+    private String familyDisplayName;
+    public String getFamilyDisplayName() { return familyDisplayName; }
+    public void setFamilyDisplayName(String familyDisplayName) { this.familyDisplayName = familyDisplayName; }
+
+    private LocalDateTime invitedAt;
+    public LocalDateTime getInvitedAt() { return invitedAt; }
+    public void setInvitedAt(LocalDateTime invitedAt) { this.invitedAt = invitedAt; }
+
+    private LocalDateTime expiresAt;
+    public LocalDateTime getExpiresAt() { return expiresAt; }
+    public void setExpiresAt(LocalDateTime expiresAt) { this.expiresAt = expiresAt; }
+
 }

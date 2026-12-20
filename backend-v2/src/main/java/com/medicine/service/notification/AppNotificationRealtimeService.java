@@ -3,6 +3,8 @@ package com.medicine.service.notification;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.medicine.domain.notification.NotificationLog;
+import com.medicine.repository.identity.PatientFamilyBindingMapper;
+import com.medicine.repository.notification.NotificationLogMapper;
 import org.springframework.stereotype.Service;
 import org.springframework.web.socket.TextMessage;
 import org.springframework.web.socket.WebSocketSession;
@@ -17,18 +19,27 @@ import java.util.concurrent.ConcurrentHashMap;
 @Service
 public class AppNotificationRealtimeService {
 
+    private final PatientFamilyBindingMapper familyBindings;
+    private final NotificationLogMapper notifications;
     private final ObjectMapper objectMapper;
     private final Map<String, Subscription> sessionSubscriptions = new ConcurrentHashMap<>();
-    private final Map<String, Set<WebSocketSession>> subscriptions = new ConcurrentHashMap<>();
+    private final Map<Subscription, Set<WebSocketSession>> subscriptions = new ConcurrentHashMap<>();
 
-    public AppNotificationRealtimeService(ObjectMapper objectMapper) {
+    public AppNotificationRealtimeService(ObjectMapper objectMapper, PatientFamilyBindingMapper familyBindings,
+                                          NotificationLogMapper notifications) {
         this.objectMapper = objectMapper;
+        this.familyBindings = familyBindings;
+        this.notifications = notifications;
     }
 
-    public void register(WebSocketSession session, String targetType, Long targetId) {
-        Subscription subscription = new Subscription(targetType, targetId);
+    public void register(WebSocketSession session, Long tenantId, Long accountId) {
+        Subscription subscription = new Subscription(tenantId, accountId);
         sessionSubscriptions.put(session.getId(), subscription);
-        subscriptions.computeIfAbsent(subscription.key(), ignored -> ConcurrentHashMap.newKeySet()).add(session);
+        subscriptions.compute(subscription, (key, sessions) -> {
+            Set<WebSocketSession> current = sessions == null ? ConcurrentHashMap.newKeySet() : sessions;
+            current.add(session);
+            return current;
+        });
     }
 
     public void unregister(WebSocketSession session) {
@@ -39,14 +50,10 @@ public class AppNotificationRealtimeService {
         if (subscription == null) {
             return;
         }
-        Set<WebSocketSession> sessions = subscriptions.get(subscription.key());
-        if (sessions == null) {
-            return;
-        }
-        sessions.remove(session);
-        if (sessions.isEmpty()) {
-            subscriptions.remove(subscription.key());
-        }
+        subscriptions.computeIfPresent(subscription, (key, sessions) -> {
+            sessions.remove(session);
+            return sessions.isEmpty() ? null : sessions;
+        });
     }
 
     public NotificationDispatchService.DispatchResult dispatch(NotificationLog log) {
@@ -59,6 +66,7 @@ public class AppNotificationRealtimeService {
         try {
             message = objectMapper.writeValueAsString(Map.of(
                     "id", log.getId(),
+                    "notificationId", log.getId(),
                     "businessType", safe(log.getBusinessType()),
                     "businessId", log.getBusinessId(),
                     "targetType", safe(log.getTargetType()),
@@ -92,25 +100,24 @@ public class AppNotificationRealtimeService {
     }
 
     private Set<WebSocketSession> resolveTargets(NotificationLog log) {
-        if (log == null) {
+        if (log == null || log.getTenantId() == null || log.getTargetId() == null || log.getTargetId() <= 0) {
             return Set.of();
         }
-        if (log.getTargetId() != null && log.getTargetId() > 0) {
-            return subscriptions.get(Subscription.key(log.getTargetType(), log.getTargetId()));
-        }
-
-        if (log.getTargetType() == null || log.getTargetType().isBlank()) {
-            return Set.of();
-        }
-
-        Set<WebSocketSession> matches = new LinkedHashSet<>();
-        String prefix = log.getTargetType() + ":";
-        subscriptions.forEach((key, sessions) -> {
-            if (key.startsWith(prefix) && sessions != null) {
-                matches.addAll(sessions);
+        if ("PATIENT".equals(log.getTargetType())) {
+            Set<WebSocketSession> matches = new LinkedHashSet<>();
+            for (Long accountId : familyBindings.notificationRecipients(log.getTenantId(), log.getTargetId())) {
+                Set<WebSocketSession> current = subscriptions.get(new Subscription(log.getTenantId(), accountId));
+                if (current != null) matches.addAll(current);
             }
-        });
-        return matches;
+            return matches;
+        }
+        if (!"APP_ACCOUNT".equals(log.getTargetType())) {
+            return Set.of();
+        }
+        if (!notifications.visibleToAppAccount(log.getTenantId(), log.getTargetId(), log.getId())) {
+            return Set.of();
+        }
+        return subscriptions.get(new Subscription(log.getTenantId(), log.getTargetId()));
     }
 
     private Object parsePayload(String payloadJson) {
@@ -129,13 +136,5 @@ public class AppNotificationRealtimeService {
         return value == null ? "" : value;
     }
 
-    private record Subscription(String targetType, Long targetId) {
-        private String key() {
-            return key(targetType, targetId);
-        }
-
-        private static String key(String targetType, Long targetId) {
-            return (targetType == null ? "UNKNOWN" : targetType) + ":" + (targetId == null ? 0L : targetId);
-        }
-    }
+    private record Subscription(Long tenantId, Long accountId) {}
 }

@@ -56,7 +56,7 @@ class JwtTokenServiceTest {
         when(professionalIdentityRepository.selectActiveSystemUser(1L, 100L)).thenReturn(systemUser);
         when(professionalIdentityRepository.selectRoleCodesByUserId(1L, 100L)).thenReturn(List.of("pharmacists", "common"));
 
-        JwtClaims claims = jwtTokenService.parse("legacy-token");
+        JwtClaims claims = jwtTokenService.parseAccessToken("legacy-token");
 
         assertThat(claims).isNotNull();
         assertThat(claims.isProfessional()).isTrue();
@@ -103,11 +103,27 @@ class JwtTokenServiceTest {
                 "doctor"
         );
 
-        JwtClaims claims = jwtTokenService.parse(token);
+        JwtClaims claims = jwtTokenService.parseAccessToken(token);
 
         assertThat(claims).isNotNull();
         assertThat(claims.isProfessional()).isTrue();
         assertThat(claims.getRoles()).containsExactly("admin");
         assertThat(claims.getEffectiveRole()).isEqualTo("doctor");
+    }
+
+    @Test
+    void requiresAccessPurposeAndRecognizedAccountDomain() {
+        String appAccess = jwtTokenService.generateAccessToken("13800138000", "APP", "web", List.of("ROLE_PATIENT"));
+        String appRefresh = jwtTokenService.generateRefreshToken("13800138000", "APP", "web", List.of("ROLE_PATIENT"));
+        String professionalRefresh = jwtTokenService.generateProfessionalRefreshToken(
+                "doctor", 100L, 1L, "Doctor A", List.of("doctor"));
+        String wrongDomain = jwtTokenService.generateAccessToken("13800138000", "admin", "web", List.of("ROLE_PATIENT"));
+
+        assertThat(jwtTokenService.parseAccessToken(appAccess).isApp()).isTrue();
+        assertThat(jwtTokenService.parse(appRefresh).getPurpose()).isEqualTo("refresh");
+        assertThat(jwtTokenService.parse(professionalRefresh).getPurpose()).isEqualTo("refresh");
+        assertThat(jwtTokenService.parseAccessToken(appRefresh)).isNull();
+        assertThat(jwtTokenService.parseAccessToken(professionalRefresh)).isNull();
+        assertThat(jwtTokenService.parseAccessToken(wrongDomain)).isNull();
     }
 }

@@ -1,6 +1,7 @@
-param([switch]$OcrOnly)
+param([switch]$OcrOnly, [switch]$Interview)
 $ErrorActionPreference = 'Stop'
 $statePath = 'D:\RapidOCR\processes.json'
+if ($Interview) { $statePath = 'D:\RapidOCR\interview.json' }
 if (-not (Test-Path -LiteralPath $statePath)) { Write-Host 'No owned processes recorded.'; return }
 $saved = Get-Content -LiteralPath $statePath -Raw | ConvertFrom-Json
 $remaining = @{}

@@ -11,6 +11,7 @@
         <ion-refresher-content></ion-refresher-content>
       </ion-refresher>
       <div class="container">
+        <CareIdentity />
 
         <!-- 欢迎区域 -->
         <section class="welcome-section">
@@ -132,6 +133,7 @@
 </template>
 
 <script setup lang="ts">
+import CareIdentity from '@/shared/components/CareIdentity.vue'
 import {
   IonBadge,
   IonButton,
@@ -150,7 +152,7 @@ import {
   IonToolbar,
   onIonViewWillEnter
 } from '@ionic/vue'
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import {
   appAuthService,
@@ -163,9 +165,12 @@ import {
 import { patientSession } from '@/app/session'
 import { cacheOfflineAccountType, loadMedicationTasks } from '@/modules/patient/services/offlineMedication'
 import { enableAndScheduleMedicationReminders } from '@/modules/patient/services/localMedicationReminders'
+import { reminderState } from '@/modules/patient/reminders/service'
+import { beijingDate } from '@/modules/patient/reminders/model'
 
 const router = useRouter()
 
+const currentPatientId = ref<number | null>(null)
 const loading = ref(false)
 const activePlan = ref<MedicationPlanDTO | null>(null)
 const offlineMode = ref(false)
@@ -228,8 +233,9 @@ const loadDashboard = async () => {
       || expectedRequestEpoch !== dashboardRequestEpoch) return
     activePlan.value = planResponse.data ?? null
     offlineMode.value = tasksResponse.offline
-    const today = new Date().toLocaleDateString('sv-SE')
+    const today = beijingDate()
     todayTasks.value = tasksResponse.tasks.filter((task) => task.taskDate === today)
+    currentPatientId.value = accountResponse.data?.patient?.id ?? null
     const accountType = String((accountResponse.data as any)?.accountType || '').toUpperCase()
     if (accountType) {
       patientSession.setAccountType(accountType)
@@ -254,12 +260,18 @@ const loadDashboard = async () => {
   }
 }
 
+watch(() => reminderState.cache.window, cached => {
+  if (!cached || cached.patientId !== currentPatientId.value) return
+  todayTasks.value = cached.tasks.filter(task => task.taskDate === beijingDate())
+  if (cached.planId !== activePlan.value?.id) void loadDashboard()
+})
+
 const formatTime = (value?: string | null) => {
   if (!value) return '--:--'
   const date = new Date(value)
   return Number.isNaN(date.getTime())
     ? value
-    : date.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })
+    : date.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: 'Asia/Shanghai' })
 }
 
 const statusText = (status: string) => {

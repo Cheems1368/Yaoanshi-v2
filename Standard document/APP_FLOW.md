@@ -36,7 +36,7 @@ There are three product surfaces in MVP:
 For the patient side, the required gate is:
 
 1. Login
-2. Patient identity binding
+2. Patient identity binding for patient accounts, or an accepted care relationship for family accounts
 3. Active medication plan exists
 
 The following do not block the main flow in MVP:
@@ -74,7 +74,8 @@ Take medicine on time and record the result with the smallest possible effort.
 Current MVP route list for the patient app:
 
 - `/login` - Login Screen
-- `/realname` - Patient Binding Screen
+- `/realname` - Patient Binding Screen (patient identity only)
+- `/family-accounts` - Patient family management / invitation review / current care relationship
 - `/questionnaire` - Health profile questionnaire, not a hard gate
 - `/knowledge-assessment` - DAY_1 / WEEK_4 medication-literacy assessment, not a hard gate
 - `/tabs/home` - Home Screen
@@ -110,7 +111,8 @@ Trigger:
 Success:
 
 - If the account is already bound, go to `/tabs/home`
-- If the account is not bound, go to `/realname`
+- If the account has pending care invitations or is an unbound FAMILY account, go to `/family-accounts`
+- Otherwise an unbound patient account goes to `/realname`
 
 Error:
 
@@ -316,8 +318,14 @@ Success:
 - Create the help order
 - After successful submit, enter the help order detail conversation
 - Show that the pharmacist will handle it during service hours if submitted after hours
+- Load the service window from `GET /app-api/help-orders/service-window`. Refresh at the next service boundary or on return to the foreground. After-hours ordinary submissions remain available and display the next opening time.
 - For image help orders, pre-sign, upload, register the file, then submit the order with up to three image file IDs
 - For voice help orders, the user fills title/category first, holds the voice button, releases to send the audio original, and enters the detail conversation
+
+Emergency submission:
+
+- The emergency checkbox immediately displays local instructions to seek emergency care or dial 120 without waiting for online replies. The instruction remains visible during offline use, recording, attachment upload, submission, and failures.
+- The patient or family may submit a record voluntarily. Images and audio are optional. A network failure displays that the result is unconfirmed. A successful submission opens read-only detail with the emergency instruction.
 
 Error:
 
@@ -333,7 +341,7 @@ Route: `/help-order/:id`
 Purpose:
 
 - Show the full help order event stream
-- Let patient or family append follow-up messages in the same order thread
+- Let patient or family append follow-up messages to an ordinary open order. Emergency records provide read-only access to the timeline, attachments, and existing transcripts.
 
 Trigger:
 
@@ -349,6 +357,7 @@ Success:
 - Show voice playback, duration, transcription status, and transcription result under the relevant conversation bubble
 - Allow follow-up messages with text, images, or one voice recording, as long as at least one of them is present
 - Patient/family can tap "transcribe" or "retry transcribe" on an audio message; if speech credentials are missing or provider fails, the original audio remains playable
+- Ordinary orders display service timing and the professional conclusion in separate fields. Emergency records display their own notice and archive event.
 
 Error:
 
@@ -593,7 +602,7 @@ Steps:
 
 1. User opens `/medication-reminder`
 2. App shows each task reminder stage: upcoming, due, overdue, family reminder due, or handled
-3. If the task is at least 30 minutes overdue and the patient has an active family binding, the patient sees that family has been reminded
+3. If the task is at least 30 minutes overdue and the patient has an active family binding, show that family assistance is due; dispatch status is distinct from confirmed device receipt
 4. User selects the result: on time, delayed, missed, or skipped
 5. User optionally adds a note
 6. User submits
@@ -677,11 +686,11 @@ Trigger:
 Steps:
 
 1. Family account logs in through `/login`
-2. Bound care view opens
-3. Family account sees pending tasks and help orders
+2. Pending invitations open `/family-accounts`; the family reviews/corrects name and relationship before accepting. Pending invitation alone grants no patient access.
+3. Accepted family opens the same patient Home, medication and help pages; the header identifies the patient and caregiver
 4. Overdue dose tasks with active family reminder are highlighted as needing family assistance
 5. Family account completes a dose record or submits a help order
-6. System stores the operator type as family account
+6. System stores the actual family account, binding and frozen name/relationship; shared prescription, self-report and profile actions use the same care context
 
 Success:
 
@@ -690,7 +699,9 @@ Success:
 
 Error:
 
-- If family binding is removed, deny the action and return to a safe state
+- If either party unbinds, deny further patient actions and return the family to `/family-accounts` waiting state; clear cached views and reminders. Offline writes must revalidate the original binding before replay.
+- On reconnection verify the account, patient and original careBindingId before replay. A new invitation to the same patient cannot revive pending actions from the former relationship. Discard late responses from the previous context.
+- The patient, pharmacist and doctor clients fetch protected prescription and help-order media through authenticated relative download paths. Reject old external URLs. Release temporary media URLs on view disposal or loss of authorization. A failed preview must not expose a storage URL.
 
 ## 5. Pharmacist Web flow
 
@@ -822,7 +833,7 @@ Mobile route: `/mobile/workorders`
 Purpose:
 
 - Show all help orders assigned to the pharmacist
-- On mobile Web, provide the full pharmacist workflow: list pending orders, open detail, view image/voice attachments, claim, reply, trigger voice transcription, escalate to doctor, reject, and close
+- On desktop and mobile Web, display ordinary work order actions and the service window information. Mark offline emergency records separately from high-risk self-reported medication reviews.
 
 Trigger:
 
@@ -850,6 +861,7 @@ Purpose:
 - or escalate to doctor
 - View image attachments on mobile Web without entering the desktop workstation layout
 - Use the same status-based action rules on desktop and mobile Web: `SUBMITTED` allows claim/reply/escalate; `PHARMACIST_IN_PROGRESS` allows reply/escalate/reject/close; `WAITING_DOCTOR`, `CLOSED`, and `REJECTED` are read-only
+- For an offline emergency record, desktop and mobile Web provide read-only detail with archive confirmation for the responsible pharmacist or an authorized pharmacist on an unassigned order. A responsible pharmacist can archive a previously escalated emergency. The doctor sees read-only detail within the existing visibility scope.
 
 Trigger:
 
@@ -865,6 +877,7 @@ Success:
 
 - Status changes to pharmacist processing, completed, rejected, or waiting for doctor
 - Timeline and audit data are updated
+- Emergency archive uses the existing closed status. The timeline records the pharmacist, reminder wording, and time. The patient receives an emergency archive notification without a satisfaction survey.
 - For the first image-help-order phase, pharmacist text reply is visible in the patient conversation detail
 - Pharmacist can play help-order voice messages, view transcription state/result, and trigger transcription or retry
 - Pharmacist mobile Web can claim, reply, transcribe, escalate, reject, and close without switching to the desktop route
@@ -920,11 +933,15 @@ Success:
 
 - Confirmed medicine items are saved
 - Local RapidOCR drafts prefill only admitted medication fields. Missing dose/route/duration remains empty in both the editor and confirmation request; the form must not add a default 7-day course.
+- For every pending prescription, including historical and manual drafts, load all original images and let the pharmacist enlarge them. Show possible omissions separately from confidence. The pharmacist independently enters the original medicine count (wrapped lines for one entry count once), corrects or adds items and checks each row against the original.
+- Show checked and current row counts. Changing the count clears all checks. Editing an item clears only that check. New rows start unchecked. Reopening or switching prescriptions resets the review. No bulk check or silent omission of nameless rows.
+- Submit only when the count matches, all rows have names and checks, and images are available. Missing optional fields are highlighted and may remain empty. Keep edits through DDI confirmation and resubmit. Completed and rejected prescriptions are read-only.
 - DDI high-risk alert requires pharmacist confirmation before final save
 
 Error:
 
 - OCR fail: fall back to manual template entry
+- If the image is unavailable, retry loading the original from fresh detail or reject with a reason. On a conflicting final review, reload the latest detail and list.
 - Save fail: show retry
 
 #### User Profile Screen
@@ -1030,17 +1047,17 @@ Trigger:
 
 Steps:
 
-1. Open patient detail or report area
-2. Choose 7-day or 30-day range
-3. Export report
+1. Open patient detail to see both 7-day and 30-day recorded intake rates across all plans, including historical doses.
+2. Select a plan and choose the last 7 or 30 calendar days including today in Asia/Shanghai. Show the plan scope, dates, cutoff, eligible doses and counts for recorded intake, missed, skipped, unrecorded and review required. Keep the upcoming task preview separate.
+3. Download the displayed plan result as CSV. Changing plan or range invalidates the previous export until the new result loads.
 
 Success:
 
-- Export is available in Excel or CSV
+- The downloaded counts, rate and cutoff match the displayed plan. No eligible doses means no data and an empty CSV rate. Eligible doses with no recorded intake means 0.00%.
 
 Error:
 
-- Show export failure and retry
+- Show report failure and retry without replacing the task preview or offering a stale CSV.
 
 ## 6. Doctor Web flow
 
@@ -1267,7 +1284,7 @@ Trigger:
 
 Behavior:
 
-1. Before submission, system calls `POST /app-api/ddi/screen` with the new drug names
+1. 自报提交前调用 `POST /app-api/ddi/screen`，传入 `scenario=SELF_REPORT` 和药名。初筛异常时提示继续登记或返回修改。
 2. If alerts are returned (HIGH or MEDIUM severity):
    - Show alert dialog listing each interaction/contraindication
    - Each alert shows: drug pair or drug-condition pair, severity badge, warning message, recommended action
@@ -1276,7 +1293,9 @@ Behavior:
 3. User can choose:
    - "已知晓，继续提交" (Acknowledged, continue) — proceeds with submission
    - "取消，咨询药师" (Cancel, consult pharmacist) — returns to the form and optionally opens help order creation
-4. If no alerts, submission proceeds normally without interruption
+4. 无告警直接提交，有告警携带确认凭据提交。服务端基于当前背景重新计算，业务码 409 且消息为 DDI_CONFIRMATION_REQUIRED 时保留表单，展示更新后的提示，等待重新确认。
+5. 服务端筛查不可用时，保存自报记录和待核工单，向患者显示“已登记，风险筛查尚未完成，等待药师核对”。自报审核状态与筛查状态分开显示。
+6. 药师详情展示最近成功的结果、时间及来源。未完成时可重新筛查、回复或逐项驳回，禁止确认接收、转入及通过通用操作绕过审核。复筛后刷新详情与队列，手机仍不提供转入入口。
 
 #### 7.4.3 Pharmacist DDI rule management (P0+ enhancement)
 
@@ -1334,30 +1353,37 @@ Trigger:
 Behavior (in Help Order Detail `OrderDetail`):
 
 1. `OrderDetail` detects `category = NEW_MEDICATION_REVIEW` and embeds `SelfReportedMedicationsPanel`
-2. Panel displays: drug name, dosage, notes, submission time, and any DDI alerts from the original screening
+2. Panel displays the batch and the latest successful screening snapshot. Drug-level actions use the order ID and self-report row ID. The pharmacist can retry via `POST /admin-api/help-orders/{id}/self-reported-medications/rescreen`. Only rejection is available among the three actions while screening remains incomplete.
 3. Pharmacist chooses one of three actions:
 
    **Action A: Acknowledge** (confirm receipt)
-   - Call `POST /admin-api/help-orders/{id}/acknowledge`
+   - Call `POST /admin-api/help-orders/{id}/self-reported-medications/{srmId}/acknowledge`
    - Self-reported medication status → `ACTIVE`
    - Drug is now included in DDI screening background for this patient
 
    **Action B: Reject**
-   - Call `POST /admin-api/help-orders/{id}/reject-medication` with reason
+   - Call `POST /admin-api/help-orders/{id}/self-reported-medications/{srmId}/reject` with reason
    - Self-reported medication status → `STOPPED`
    - Rejection reason is stored and work order is closed
 
    **Action C: Transfer to plan**
-   - Call `GET /admin-api/help-orders/{id}/transfer-prefill` to get prefill data
+   - Call `GET /admin-api/help-orders/{id}/self-reported-medications/{srmId}/transfer-prefill` to get prefill data
    - Open or navigate to `MedicationPlanPanel` with prefilled drug/dosage
    - Pharmacist completes plan item details and activates plan
-   - Call `POST /admin-api/help-orders/{id}/mark-transferred`
-   - Self-reported medication status → `TRANSFERRED`
+   - Choose a matching row explicitly or add a new row. Deleting or renaming detaches the source. Drafts preserve source IDs and leave self-reports unchanged.
+   - Confirm each dosage difference against the saved version before activation. Recheck after edits. The server validates both values and atomically activates, creates tasks, transfers and audits. Cancel or failure leaves the draft and prior context intact.
+   - The legacy mark-transferred endpoint only acknowledges an already completed transfer to the same explicitly bound active item.
 
 DDI check before plan activation:
 
 - Before pharmacist activates a plan, `MedicationPlanPanel` calls `GET /admin-api/medication-plans/{id}/ddi-check`
-- If alerts exist, show confirmation dialog: pharmacist must acknowledge before activating
+- Both activation buttons require a successful screen of the saved plan version. Save-and-activate first commits a draft. Only an explicit empty `data.alerts` array permits immediate activation.
+- If alerts exist, the pharmacist must acknowledge them before activating that version. Cancel, version change or leaving the page discards the pending check. Ignore late results and prevent duplicate submits.
+- On timeout, request failure, malformed results or server screening failure, stop activation and show “用药风险筛查未完成，计划未启用，请重试”. Keep the saved draft and existing active plan. Retry by screening the saved version again.
+- The server screens again inside activation. Acknowledgement remains a pharmacist UI action. This flow does not provide server-side proof of acknowledgement.
+- Only a saved draft can use “启用当前版本”. Editing an active plan creates a new version. A future start keeps the saved draft for manual activation when due. An expired draft requires a revised validity period.
+- Keep the screened plan ID and the returned current active ID together through dose and risk confirmation. Send the active ID as `expectedActivePlanId`. On conflict discard the check, reload the draft and require fresh screening. If multiple active plans exist, show the manual review message and stop.
+- After replacement, refresh the new plan and its tasks. The reminder window uses the new version. The dated task query retains earlier records, including earlier unrecorded doses. Do not infer a second active plan from those records.
 
 ### 7.7 OCR low confidence
 
@@ -1425,3 +1451,23 @@ Offline taken actions persist their original time and stable request ID in accou
 System notifications contain drug, dose and Beijing time. Permission/browser limits remain visible while manual tasks stay usable. Native foreground receipt does not replay another sound/vibration. Web audio requires user interaction; background Web reminders are outside this feature.
 
 Save acceptance requires read-back. Long help orders wrap without compressing status badges. First prescription DDI rejection refreshes risks inside the current drawer without losing edited medication fields.
+
+## Pharmacist Android work-order flow (2026-10-28)
+
+- APK login enters `/mobile/workorders`; `/mobile/workorders/:id` opens a detail. Native navigation is restricted to login and this workspace. Web keeps its desktop dashboard.
+- The queue exposes 待处理 (`SUBMITTED,PHARMACIST_IN_PROGRESS`), 等医生 (`WAITING_DOCTOR,DOCTOR_IN_PROGRESS`) and 已结束 (`CLOSED,REJECTED`), refresh, load-more, and visible retry states. Notification clicks open the order; aggregate clicks open the queue.
+- Details show diagnosis/history/allergies, active formal-plan items, and `PENDING/ACTIVE` self-reported medications separately. `STOPPED/TRANSFERRED` self-reports are excluded from current medication context. Images enlarge in-app; audio retains playback and existing transcription/retry.
+- Available actions follow order status. Reply/reject require text; failed submissions retain drafts, successful submissions clear them. Doctor-waiting and ended records are read-only for pharmacist actions. New-medication review shows current rule cards with check time, acknowledgment and reason-required rejection; pending review prevents generic close/reject. Formal-plan transfer stays on desktop, and mobile hides doctor escalation for this category.
+- While signed in, a native foreground service owns the WebSocket and silent receiving-status notification. It updates the displayed order without an alert, and alerts for other new orders, patient followups and doctor decisions in foreground/background/lockscreen. Lock-screen content contains no patient details. Initial backlog is silent; reconnect deduplicates and gives one missed-event summary.
+- 账号与提醒 shows the active account and logout. Connection/permission/sound failures stay visible. MIUI app 发声权限 and system 响铃时振动 may require user adjustment beyond public Android channel checks. Logout stops reception and cancels own notifications.
+- Qualification is USB-only on the approved single Android 11 device; ten-minute lock-screen timing and human sound/vibration feedback are recorded separately.
+
+## Family invitation and care identity addition (2026-10-29)
+
+Patient Profile links to `/family-accounts`: show occupied count out of 2, pending expiry, masked mobile and accepted name/relationship; create invitation, cancel pending invitation or unbind. A family can only leave their own active relationship. They cannot manage other caregivers.
+
+On the shared login screen, an accepted family goes to Home; an unbound account with invitations goes to invitation review; an unbound FAMILY account remains on the waiting/relationship page rather than self-patient enrollment. Invitation review can accept with corrected name/relationship or reject. Accepting one closes the others. Same-account Web/APK sessions remain independent.
+
+Shared Home/Profile show the care identity. Profile editing supports replacing identity material and confirming the information; the old identifier is never populated in the form. The login account mobile remains distinct from the patient's contact mobile. Profile, checkin, prescription, self-medication and help records show frozen caregiver attribution; missing historical names are not reconstructed as if known.
+
+Family foreground reminders use only server-confirmed overdue task states, never the patient's scheduled-time alarms. Android receives persisted family events in the same APK using the patient session, checks current binding and pending task before displaying, and opens `/medication-reminder` after an actual notification click. Process stop/reboot recovery and public/vendor push are separate deployment capabilities.

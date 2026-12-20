@@ -15,14 +15,35 @@ Current State Update Template
 - Next:
 
 Project
-- Yaoshian MVP P0
+- 药按时 | 医院试用准备周期 | 顺序见 Standard document/IMPLEMENTATION_PLAN.md
 
 Branch / Context
-- Delivery state: `main` through PR #41 (`2614271`); post-merge `main` CI run `32692544044` passed all six jobs
-- Active workstream: T9 PR B / patient MVP gap closure on `codex/mvp-v0.1.0-patient`
-- Active surfaces: patient family management, knowledge assessment, satisfaction, notification polling, native reminders, and encrypted offline check-ins
+- 2026-12-18 | codex/v100 | origin/main b37eab0 + e1c469e，V1.0 主线集成验收。
+- 2026-12-18 | D:/yaoanshi | codex/sec-005-ai-data-boundary @ 19e0bf6 加本地差异，仅分支模拟验收。
+- 2026-12-17 | D:/yaoanshi | codex/sec-005-ai-data-boundary @ 9d4cbff 加本地差异。当前验收不代表主线集成。
+- 2026-12-12 | D:/yaoanshi | codex/sec-005-ai-data-boundary @ ead0620 + 本地修改及未跟踪文件。仅团队模拟数据，未上线。下列历史 PR 信息不表示当前远端状态。
+- 本地 main @ 8f0577c 与 HEAD 各有 21 / 13 个独有提交。另有 OCR、T9 后端、患者端、发布工作树。当前成果不能靠检出 HEAD 还原。比赛相关/ 下7份文件尚未跟踪。未确认可恢复基线前不跨树搬运。
+
+Historical delivery context (through 2026-10-29)
+- Delivery state: `main` through PR #39 (`4c90292`); T8 candidate is protected-qualified in PR #40 on `codex/sec-005-ai-data-boundary` and awaits separate merge authorization
+- Active workstream: same-patient-app family care implementation and local Web/Android qualification complete; all prior OCR/reminder/pharmacist/screenshot work retained
+- Active surfaces: patient/family shared Web and APK, invitations/authorization/operator audit/reminders, isolated backend/Web/storage and Redmi K20 Pro; independent professional sessions retained
 
 Current State
+- 2026-12-20 | `codex/v100` 集成 `b37eab0` 与 `e1c469e`。三端构建、患者 lint 与 168 项单测、两端 Android 调试包、隔离 V15 到 V20 升级、后端两轮各 386 项、五条真实跨端链路均通过。远端主线合并及标签待核。见 reportdocs/v1.0.0.md 与 E21。
+- 2026-12-18 | 研发1.12 阶段验收与清单内回收完成，见 reportdocs/stage-1.12.md 与 E20。
+- 2026-12-17 | 研发1.11 隐私与数据权限隔离通过分支模拟验证，阶段 1 业务节点 11/11，阶段验收待执行。见 reportdocs/stage-1.11.md 与 E19。
+- 2026-12-15 | 研发1.7 工单并发与部分失败修复已通过隔离 MySQL 两轮验证，见 reportdocs/stage-1.7.md 与 E15。当前为分支工作区验证。
+- 2026-12-13 | 研发1.4 已完成当前分支模拟验收，见 reportdocs/stage-1.4.md 与 E10。V17 仅应用于隔离模拟库。
+- 2026-12-12 | 节点报告与专项验收统一见 reportdocs/README.md。辅助目录保存实验数据和复跑入口。
+- 2026-12-12 | 归档与复验入口见 D:/yaoanshi-workspace/README.md。旧工作树保留原位，目录风险见本文件末尾。
+- 2026-12-12 | 研发1.3 自报筛查、待核和队列已完成当前分支模拟验证，见 reportdocs/stage-1.3.md 与 E09。未集成、部署。
+- 2026-12-12 | 研发1.2 自报筛查与草稿转移复现完成。隔离两轮各28例结果一致，见 reportdocs/stage-1.2.md 和竞赛 E08。未改业务或契约，未集成或上线。
+- 已决待实现或验证：独立暂停及停用并追溯医嘱；区分用药行为、本人或代办、同步和医嘱状态；未确认不推定漏服。岗位及干预参数需与医院核实。
+- 2026-10-29: same-patient-app family care is locally complete and qualified. V15 applied on isolated validation DB. Backend clean verify: 219 tests / 66.88% line coverage; patient lint, 22 unit tests, Web/APK and affected pharmacist build pass. Fourteen API/concurrency checks and the full medication/family E2E pass. Web invitation/profile/checkin/prescription/help/attribution/unbind and final Redmi K20 Pro APK login/session restoration/lockscreen receipt/actual notification click/delegated checkin/logout isolation/self-unbind pass. User confirmed both sound and vibration. Evidence: reportdocs/family-account-acceptance-summary.md; phone remains on the unbound family waiting page. No commit/push/merge.
+- 2026-10-28: pharmacist Android work-order scope is locally complete and installed on Redmi K20 Pro. Latest backend: 206 tests / 66.18% coverage; pharmacist Web/native tests/APK pass. Final APK passed the user-approved continuous 10-minute lockscreen check (600114 ms, 21 locked samples, five events in 129-190 ms); user confirmed sound and vibration. Reconnect aggregation/deduplication, actual notification clicks, Web/APK logout isolation and silent historical backlog pass. Evidence: reportdocs/pharmacist-android-acceptance-summary.md. USB-only demo; family-account work remains deferred, no commit/push/merge.
+- 2026-10-06 update: local RapidOCR installed at D:\RapidOCR; cloud OCR removed. Native Java/Python and patient/pharmacist Web pass real upload/prefill, original-image preview, correction/confirmation, OCR-down manual confirmation and recovery. 185 backend tests / 64.73% line coverage, four Python tests and frontend gates pass. Evidence: D:\RapidOCR\results.
+- OCR runtime: Python 3.13.16 / RapidOCR 3.9.2 / ONNX Runtime CPU 1.30.0; local PP-OCRv6 small models. Offline benchmark passed 20/20 warm recognitions, median 874.785 ms and P95 966.30 ms; this is integration evidence from a synthetic sample, not clinical accuracy evidence.
 - 2026-08-14 update: PR #32 was squash-merged as `35b1e8a`; the post-merge `main` CI run #38 passed. The old `codex/mobile-demo` branches were deleted while local protection reference `codex/backup-mobile-demo-20260814` was retained.
 - PR #37 (https://github.com/Cheems1368/Yaoanshi-v2/pull/37) was squash-merged as `98115b9`; the post-merge `main` CI run #46 (https://github.com/Cheems1368/Yaoanshi-v2/actions/runs/31795827722) passed all six checks and produced the 14-day Android APK artifact. Eclipse Temurin `21.0.12+8` is installed under `JAVA21_HOME`; default `JAVA_HOME` remains Microsoft OpenJDK 17.0.15 for backend work.
 - GitHub `main` branch protection and CI governance are officially enabled. The governance-enablement baseline was 92 backend tests with 64.33% JaCoCo line coverage; the enforced floor is 60%.
@@ -40,14 +61,41 @@ Current State
 - Last session (2026-03-27): Phase A–F completed (see below)
 
 In Progress
-- T9 PR B implementation and protected review preparation are in progress on `codex/mvp-v0.1.0-patient`.
+- V1.0.0 主线集成与发布验收 | 本地候选隔离验收完成，等待集成审查与远端验证。
+- 研发1安全与正确性 | 已收尾。研发2 尚未启动。
 
 Next
-- Publish PR B and clear protected checks/review conversations. Complete Android physical-device offline, force-stop, encrypted persistence, idempotent replay, and logout-clear acceptance before squash merge.
+- 研发2 | 医院流程，先核对医生决策、药师依嘱执行及医嘱变更契约。
+- 竞赛材料单独按 比赛相关/INDEX.md 推进。未授权提交、推送、合并或公网发布。
 
 Last Updated
-- 2026-08-24 Asia/Shanghai
-- Reason: PR A is delivered and PR B code/browser/Android compilation gates pass; no ADB device is currently connected for the required physical-device acceptance.
+- 2026-12-17 Asia/Shanghai | 研发1.11 隐私与数据权限隔离，分支隔离验证通过。
+- 2026-12-15 Asia/Shanghai | 研发1.7 工单并发与部分失败，隔离验证通过。
+- 2026-12-13 Asia/Shanghai | 研发1.4 草稿来源与启用事务，分支模拟通过。
+- 2026-12-13 Asia/Shanghai | 将阶段报告留存、同版复跑和清理后核验经验写入现有协作规则及报告总目录。
+- 2026-12-13 Asia/Shanghai | 补齐早期工程报告索引，修正 1.1–1.3 复跑入口。
+- 2026-12-12 Asia/Shanghai | 统一节点报告入口并精简 E08、E09 留存材料。
+- 2026-12-12 Asia/Shanghai | 精简 CODEX.md，归档根目录架构与安全报告并核对历史结论。
+- 2026-12-12 Asia/Shanghai | 本机隔离副本瘦身，离线依赖恢复步骤见 D:/yaoanshi-workspace/README.md。
+- 2026-12-12 Asia/Shanghai | 目录归档、引用迁移与防复发约定。
+- 2026-12-12 Asia/Shanghai | 研发1.3 两轮隔离回归、终态比对和证据归档。
+- 2026-12-12 Asia/Shanghai | 研发1.2 模拟复现、数据库对照及证据归档。
+
+Historical workstream notes (through 2026-10-29)
+- Local OCR implementation and required validation are complete; changes remain local and uncommitted. Broader prescription accuracy validation remains future work.
+- No T8 implementation or qualification work remains; PR #40 awaits separate merge authorization.
+- Screenshot pilot: authorized constructor-injection repair verified; five representative samples are ready. Full capture awaits user review.
+
+Previous next actions
+- Review/use the shared patient APK and retained family-care evidence. Patient Profile -> family management can invite the test family again; the APK now shows the no-care-relationship state after successful self-unbind. Multi-patient family support, other Android devices and public/vendor-push deployment remain future scope.
+- Pharmacist Android delivery is ready for use/review on the current USB-connected device; retain the local stack and test evidence. Public push/deployment, other devices and multi-patient family expansion require a separate scope. Existing unrelated workstreams below are retained.
+- Review D:\RapidOCR\results\validation-summary.md and retained screenshots; collect representative de-identified printed prescriptions for broader layout/recognition validation. Pharmacist confirmation remains required; Android physical-device acceptance was not performed.
+- Review five representative samples, then continue full screenshots, historical demo records and real AI/speech success paths; local OCR evidence is available in D:\RapidOCR\results under the approved plan.
+- Hand off PR #40 for separate merge authorization; do not merge in this goal.
+
+Previous update
+- 2026-10-29 Asia/Shanghai
+- Reason: user-approved same-patient-app family care completed locally, with Web/API/Android acceptance and human sound/vibration confirmation; historical entries and unrelated changes retained.
 
 Android JDK 21 and APK Gate (2026-08-14)
 - Changed:
@@ -92,7 +140,6 @@ Phase F — CI/CD GitHub Actions (2026-03-27, commit f285037)
 - Triggers on push/PR to main; Maven + npm cache enabled
 
 Blockers (active)
-- MEDICINE_OCR_API_KEY must be set in .env.local to enable live OCR (graceful fallback if omitted)
 - Historical patient.id_card_masked rows need ops cleanup: ops/sql/sec-003-clear-legacy-patient-id-card-masked.sql
 
 Completed Phases (durable record)
@@ -100,15 +147,19 @@ Completed Phases (durable record)
 Phase 0–7 — see git history from 2026-03-19 sessions
 
 Infrastructure Notes
-- Flyway current latest: V13 (`V13__ai_data_boundary.sql`); next new migration must be V14.
+- Flyway V1–V15 follow main. V16–V20 integrate the stage 1 changes.
 - Never modify already-applied migrations V1–V13.
 - WebSocket /ws/admin-notifications and /ws/app-notifications both use one-time socket tickets
 - AI provider: SiliconFlow /v1/chat/completions, model zai-org/GLM-4.5-Air
 - AI config: medicine.ai.base-url / medicine.ai.api-key / medicine.ai.model / medicine.ai.timeout-ms / medicine.ai.policy-version / medicine.ai.provider-* / medicine.ai.allowed-hosts / medicine.ai.audit-retention-days
 - Local dev secrets: backend-v2/.env.local (gitignored), startup via run-local-with-env.ps1
 - Local mixed stack: Docker MySQL 13306, Redis 16379, legacy server 48080
+- OCR validation stack: separate MySQL 18306 / yaoanshi_ocr_validation, Redis DB 15 and MinIO bucket yaoanshi-ocr-validation; original databases and objects retained. Windows currently excludes the original MySQL port 13306, so use the validation startup command below.
 - Object storage: the real S3-compatible implementation is active outside tests; `S3CompatibleObjectStorageStub` is test-profile only.
-- OCR: `DeepSeekOcrService` is active when configured and degrades to manual review when credentials or the provider are unavailable.
+- OCR: `RapidOcrService` calls only 127.0.0.1:19090; Java conservatively parses medication fields and degrades to manual review when the local service or layout is unavailable.
+- OCR cloud credentials are no longer required. From D:\yaoanshi, start: powershell -NoProfile -ExecutionPolicy Bypass -File .\ops\local-ocr\start.ps1 -Validation
+- Stop owned application processes: powershell -NoProfile -ExecutionPolicy Bypass -File .\ops\local-ocr\stop.ps1 (Docker infrastructure and validation records are retained).
+- Before mvn -q clean verify -f backend-v2/pom.xml, stop the owned applications to release the Java JAR and OCR test port; restart afterward with the validation startup command.
 
 Phase B — MinIO S3 Integration (2026-03-27, commit e6178c9)
 - docker-compose.yml: MinIO service (9000/9001) + backend-v2 storage env vars + depends_on
@@ -1276,3 +1327,141 @@ PR#45 合并前审查收敛（2026-10-25，Asia/Shanghai）
 - 最终包FADBCA6EF98ECC21EDCFF9EBAABDC77C82B4791B783656FA3CFBA922556CA3B2另复验公共加载器来自其他页面的绑定失效：失效前active含19004001、未来19004002有闹钟；实际loadMedicationTasks返回PATIENT_NOT_FOUND后active/pending/delivered为空、cacheEmpty=true，原后续到期后仍为空。此轮专门覆盖最后的公共失效事件改动；中间包的亲情号/共用打卡成功路径未受最后失效分支改动影响，保留其原哈希出处。声音WAV、Java插件和底层调度器未改，四组合实际听感继续引用此前EB68B7FE的用户确认，不改标为新包听感。
 - 独立证据D:/RapidOCR/results/integration-20261025-review/native-runtime-6003FB9A.json、native-runtime-final.json及三个保留APK，均不进入Git。新包保留手机；本轮测试缓存/通知/闹钟已空，forward/reverse为空，wifi0/mobile0未改；设置布尔值恢复测试前可见的true/true，系统发声权限及vibrate_in_normal未改，临时API方法随进程停止消失。自有3011 Vite进程已停止，旧工作区/演示图片/原OCR环境未改。
 - 当前补丁无新增API、DTO、迁移或版本变更，冻结Standard document未改、docs未创建。修复提交推送后处理上述有效审查会话，复核精确HEAD六项CI、主线新鲜度再squash merge并验证main CI；tag/Release、生产及正式签名不在本次授权范围。
+
+Pharmacist Android work-order delivery — 2026-10-28 Asia/Shanghai
+- Scope: Web remains primary; independent APK handles work-order queues, minimum patient context/current medications, media, text actions and background notifications on the user's single Redmi K20 Pro / Android 11 / MIUI 12.5.6 over USB. Family-account work is deferred.
+- Changed: independent professional Cookie refresh sessions; stable notification IDs and scoped replay inbox; structured active-plan/self-report context and current tenant-scoped rule cards; mobile status/error/draft handling; native in-memory session owner, foreground service, channels, deduplication and aggregate reconnect alert; build/demo/physical-device check scripts and CI APK job. Persisted responsibility on claim/state update to retain pharmacist visibility and doctor-return notifications. Fixed Capacitor integer/long bridge reading and risk-card expansion binding.
+- Verified: latest mvn -q clean verify: 206 tests, zero failures/errors/skips, 66.18% JaCoCo line coverage. Pharmacist Web build and native policy/unit/debug APK gates pass. Real Web business/media/transcription/error states and final APK queue/risk layout pass. Web/phone login-refresh-logout isolation, initial historical silence, same visible-order suppression, real system-notification click navigation, logout cleanup and reconnect three-event summary with no repeated summary pass.
+- Physical acceptance: user reduced 30 minutes to 10. Final APK stayed locked 600114 ms with all 21 samples locked; five events (consultation/new-medication order, patient followup, doctor decision and late order) appeared in 129-190 ms, including API request time. User confirmed audible sound and felt vibration in both WeChat-background and final lockscreen tests after enabling MIUI sound permission and ring-mode vibration. Aborted earlier attempts are not counted as passes.
+- Artifact: frontend/pharmacist/android/app/build/outputs/apk/debug/app-debug.apk; SHA-256 cbd90bf3d6e7e6fbea2f6d13d9dd8a6ef795ad394c7555abf28697f5c2bf4e6e. Evidence and exact change inventory: reportdocs/pharmacist-android-acceptance-summary.md.
+- Limits: local USB demo only; no public vendor push, release/store signing, other-device guarantee or force-stop/swipe-kill/reboot recovery. CI configuration was added but no remote run is claimed. Existing unrelated OCR/reminder/screenshot edits and controller EOF whitespace warning were preserved. No commit, push or merge.
+- Runtime: owned OCR/backend/patient/pharmacist stack restored; phone left logged into work-order queue. Stop owned services with ops/local-ocr/stop.ps1; retain infrastructure/data.
+
+
+Same-patient-app Family Care Delivery (2026-10-29)
+- Changed: seven-day invitation/accept/reject/cancel, two occupied patient slots, one active patient per caregiver, concurrent guard/unique key and self-patient identity protection; shared care route/context, actual-operator snapshots, profile/identity assistance, prescription authorization, account-scoped realtime/inbox and family >=30-minute reminders. Native bridge shares a patient refresh owner with the same APK family receiver; old WebView UUID fallback included.
+- Validated: 219 backend tests / 66.88% coverage; patient lint/22 unit tests/Web/APK and pharmacist Web build. API rule suite: 14 groups including competing accepts and competing capacity. Full medication/family E2E passes after intentional invitation and revoked-error contract updates. V15 migration passes on retained yaoanshi_ocr_validation.
+- Device: final app-debug.apk SHA-256 EA0D7AF23190A60F50C25F1131991E5940893FBFAF0E006F7BBB9934BA02705E, 7,605,258 bytes, installed on Redmi K20 Pro / Android 11. Own-phone OTP, persisted-session restore, actual locked notification and click, family checkin record #8/task #93 (李刚/儿子), user-confirmed sound/vibration, logout isolation and family self-unbind/cache/notification cleanup pass.
+- Evidence: reportdocs/family-account-acceptance-summary.md, api-acceptance.json, browser-acceptance.json, android-acceptance.json, changed-files.md and screenshots. Synthetic isolated tasks/time adjustments exercise overdue thresholds; this is not a thirty-minute real waiting claim.
+- Open limits: USB-local stack only; other Android versions, vendor/public push, force-stop/reboot recovery and multi-patient switching unqualified. Unknown historical names remain unknown. All pre-existing local work retained; no Git commit/push/merge.
+- Next: review evidence/use current APK; re-invite from the patient profile if demonstrating active care again. Keep isolated local services available.
+
+
+Screenshot refresh — 2026-10-30 Asia/Shanghai
+- Scope: user requested updated screenshots for completed family care, pharmacist Android and repaired OCR/reminder flows. No business-source edits, Git commit, push or merge in this screenshot update.
+- Delivered: 205 fresh PNGs plus 5 byte-identical existing final-device evidence PNGs and 44 updated Chinese flow plates. Current index: 576 raw PNGs, 195 flow plates, five approved historical samples. Gallery defaults to the 2026-10-30 batch; 54 replaced originals and stale plates remain traceable through historical indexes/archive.
+- Verified: 41 route coverage rows without missing pages; 1552 image/thumbnail links and nine filter cases; 8 real backend readback checks; 9 narrow-page checks; current review sheets, key native originals and complete nested prescription drawer. Original AdminDrugCatalogController SHA-256 unchanged.
+- New flows: invitation/accept/reject/cancel/two-slot UI, caregiver profile/questionnaire/checkin/prescription/self-report/help attribution, doctor decision, bilateral unbind and frozen history; pharmacist mobile queues/context/risk/media/actions and retry/draft retention; four repaired states; real timed foreground reminder and offline-to-online synchronization.
+- Provenance/limits: five final-device originals reference 2026-10-28/29 qualification, not a repeated lock-screen/sound-vibration test. One earlier mismatched device image excluded. Local OCR main case returned two drafts; independent risk image omitted one row and was manually completed. Accuracy remains unqualified beyond retained examples. AI/transcription success materials retain their original dates.
+- Runtime: retained screenshot database/Redis/MinIO and local servers; independent validation DB not reset. Main screenshot caregiver unbound; invite again for active-care replay. Startup/read-only replay and evidence in 演示图片/制作支持.
+
+Current State Update | 2026-12-12 | 工作树与竞赛交接
+- Changed: 根目录 AGENTS.md 统一分支运行、权威来源及交接规则。正式实施计划另列研发0–7。比赛相关/AGENTS.md 和 INDEX.md 维护竞赛证据及交付，不复写工程台账。
+- Validated: 核对本地工作树、分支差异、文档入口及历史验收边界。没有重跑业务测试、切换工作树或改动运行环境。
+- Open risks / Next: 本地修改和未跟踪成果尚未形成可恢复基线。先完成研发0，再做筛查异常复现。历史 PR 状态需在实际集成前重新核实。
+
+2026-12-12 | 研发0本地基线与隔离复验
+- 基线 ead0620ec3527d51908365b44f6c7adc6a969590，main / HEAD 独有提交 21 / 13。其余四树 git status 干净。D:/yaoanshi-workspace/0 增量含 111 修改、129 新增，清单另记 1 删除。临时索引恢复后 4784 个文件和 3 个 OCR 模型逐字节一致，含本条回写前的进度及 7 份竞赛材料。
+- D:/yaoanshi-workspace/0v 离线 Maven package 219 项通过，OCR 单测 4 项通过，合成处方输出 18 个文本块。三端 npm ci 离线成功。Docker 遗留套接字目录已改名留存。新建独立 MySQL yas0 以 V1 为基线迁移至 V15，Redis、MinIO 写读、OCR 和 API 健康通过。三端未登录代理与直连均返回 401。容器、网络、测试端口已释放。
+- 限制与下一步：恢复仍依赖本机 Git 提交与工具缓存。2180 项演示材料只登记哈希，未备份数据库、凭证、忽略目录和历史运行证据。未验登录、WS 消息及业务闭环，未集成或上线。进入研发1前按上述 README 重建隔离实例。
+
+2026-12-12 | 研发1.1 药师计划筛查异常阻断
+- codex/sec-005-ai-data-boundary @ ead0620 加本地差异。修复前 11 组故障均放行，每例任务 30→60。药师页面绑定筛查版本，异常停止，保留已提交草稿。后端三个入口在事务内复筛，失败返回 40036，直接提交 ACTIVE 整次回滚。
+- reportdocs/stage-1.1.md 记录复验命令和限制。定向测试修复前 5/8 失败，修复后 8/8 通过。离线 verify 224 项和覆盖率门槛、药师 Web 构建、21 组隔离病例与既有用药家庭回归通过。任务全行哈希、计划状态、明细和事件见 before.jsonl、after-final.jsonl。
+- 风险与下一步：正常启用后旧计划仍为 ACTIVE，参见 clear 病例。药师风险确认仍在前端，服务端未核确认凭据和规则版本。按 Next 继续。全仓 diff --check 有既存 AdminDrugCatalogController.java 文件尾空行，本轮未动。
+
+2026-12-12 | 研发1.2 自报筛查与草稿转移复现
+- codex/sec-005-ai-data-boundary @ ead0620 加阶段0和1.1增量。恢复后 4785 个文件一致。新增 frontend/huanzhe/scripts/e2e-self-report-repro.mjs。两次新建隔离 MySQL V15 环境各28例，python D:/yaoanshi-workspace/1.2/compare.py 核对一致。原始记录、复跑与限制见 reportdocs/stage-1.2-replay.md。测试服务已释放。
+- 乙：同批四种组合均初筛无告警，普通入队，详情重算命中。超时及实际故障仍提交，客户端可以改变初始优先级。壬：保存草稿提前转移，删行、下标变化、同名剂量及直传错项均复现错绑。有效自报通过预填链接测试，探针 1→0→1，取消或失败为 1→0→0。跨患者及顺序重复回写被拒绝。
+- C01：双 ACTIVE 各留30条未删除任务，筛查只读最新计划。并发、历史打卡、实际提醒未验。上述问题未修复。下一步按 Next 讨论修复。
+
+2026-12-12 | 研发1.3 自报用药筛查、复筛待核与四档队列
+- codex/sec-005-ai-data-boundary @ ead0620 加本地增量。V16 保存工单级状态和最近成功快照。自报专用同批筛查纳入其他 PENDING 来源，提交由服务端复筛，告警变化重新确认，同一凭据并发重试仅一单。待核限制接收、转入及通用结单。药师电脑和手机共用复筛、状态及跨页排序。
+- 复现真实慢查询后发现连接关闭时回滚异常覆盖超时，已限定在筛查读事务内识别原异常。OCR 单测端口与临时服务冲突后改串行。隔离副本 mvn -o clean package 229 项通过，患者 npm run test:unit:ci 22 项通过，两端 npm run build 通过。
+- 两套新建 MySQL V16 各 A01–A14，python D:/yaoanshi-workspace/1.3/compare.py 核验一致。详见 reportdocs/stage-1.3.md、files.md、manifest.json 及竞赛 E09。临时服务已回收。仅模拟数据，未验证临床效果、真实设备及生产并发负载。未提交、推送、合并或部署。下轮按 1.4 处理 E08 壬。
+
+2026-12-12 | 本机目录风险治理
+- 研发副本直接散落盘根、历史路径失效、目录联接误删和旧分支漏保是主要风险。D:/yaoanshi-workspace/README.md 索引 6 个研发目录和 8 个主目录归档项。映射见 archive/moves.json。AGENTS.md 已补充落盘、核验和回收约定。历史记录仅修订迁移路径。
+- 依用户决定保留四个旧工作树。相对 ead0620，OCR、T9 后端、患者、发布树分别含 12、7、49、15 个 HEAD 不可达提交。禁止凭工作树干净推断可删除。1.3 两个 node_modules 联接仍指向主树，禁止递归跟随。
+- 迁移前后 E07、E08、E09 共 400 项校验匹配。E08 四个路径相关文件保留原件和原清单。阶段0增量包哈希与恢复说明一致。运行 1.2/compare.py 和 1.3/compare.py 分别匹配 28、14 组历史记录。未重新运行服务或做磁盘清理。下轮研发仍为 1.4。
+
+2026-12-12 | 本机隔离副本瘦身
+- 0v、1.1、1.2 共 7 套前端依赖清理前逐一核对 package.json 和锁文件，三端在临时目录 npm ci --offline --ignore-scripts --no-audit --no-fund 成功。复跑服务前须依辅助目录 README.md 恢复相应依赖。1.3 联接、主工程依赖和四个旧工作树未动。
+- 失败副本 0/restore 和 0x 存在与 0v 不同的文件，分别压缩至 D:/yaoanshi-workspace/archive/failed-restore.zip 和 failed-0x.zip，逐文件校验后移除展开目录。依赖及压缩合计净减少约 1.61 GB。E07–E09 的 400 项哈希一致。研发顺序仍为 1.4。
+
+2026-12-12 | 工程报告归档与 Codex 入口
+- 本树 ead0620 加本地增量。根目录两份报告按原名移入 reportdocs，移动前后 SHA-256 一致。reportdocs/README.md 记录逐项静态核对范围。CODEX.md 引用 AGENTS.md 的文档矩阵与技能范围，保留独有边界及相对路径命令。
+- 本轮仅整理文档，未重跑产品或安全验收，未核远端。研发下一步仍为 1.4。
+
+2026-12-12 | 节点报告集中与轻量化证据管理
+- 研发 0、1.1、1.2、1.3、1.2 复跑说明和两份移动验收报告共 7 份移入 reportdocs。同步竞赛索引和演示素材脚本，OCR 与早期演示汇报从总目录直达。旧记录的报告路径随迁移同步。
+- 阶段 0 实测恢复 4784 文件及 3 个模型，临时副本校验后释放。E08、E09 两轮共 84 份正式病例全部保留，302 张截图精简至 13 张。移除重复 E08.zip、未计入验收的试跑输出和结束标记。原清单仅供历史追溯。比对脚本改为只读校验。未重跑业务服务，研发下一步仍为 1.4。
+
+2026-12-13 | 报告入口与复跑版本核对
+- D:/yaoanshi，codex/sec-005-ai-data-boundary @ ead0620 加本地增量。reportdocs/README.md 新增 7 份前端、后端、容器及 SQL 历史材料的原路径和只读比对命令。
+- 1.1–1.3 辅助目录的 test.ps1 改用本阶段脚本。1.1 用例从 phase11.zip 恢复，1.2 原始用例移入隔离副本并同步现行清单。配套报告与辅助目录说明同步更新。1.3 仍使用主工程前端依赖联接。
+- 217 个本机链接、3 个 PowerShell 入口、4 个 Node 脚本语法和 E07–E09 共 109 项留存哈希通过。1.2/compare.py 与 1.3/compare.py --check-worktree 分别核对 28 和 14 组。未启动服务或重新执行端到端用例。下一研发阶段仍为 1.4。
+
+2026-12-13 | 归档经验沉淀
+- 1.2 归档脚本与工作树同名脚本的哈希不同。路径可用仍可能跑错版本。AGENTS.md 补充同版脚本定位、迁移前后核验及新旧结果隔离，reportdocs/README.md 用 E08、E09 说明如何记录反例和验证范围。未新增报告副本或改变研发顺序。
+
+2026-12-13 | 研发1.4 草稿来源与启用事务
+- codex/sec-005-ai-data-boundary @ ead0620 加当前工作树增量。V17 按计划项记录候选来源。同名明确选择、改名解除、剂量差异逐项确认。启用、任务、自报转移及审计在同一事务内提交。历史只读核对入口见 ops/sql/review-self-report-transfers.sql。
+- 后端 mvn -o package 233 项通过，药师端 npm.cmd run build 通过。两套隔离 MySQL V17 各 24 组转移、14 组筛查和家庭协同通过。python D:/yaoanshi-workspace/1.4/compare.py 对比 38 组无差异。详见 reportdocs/stage-1.4.md、E10。
+- 已回收临时服务。撤回竞争两轮均由撤回成功。未核实际业务库、真实负载或临床效果，未提交、集成或部署。下一步研发1.5 复验双 ACTIVE、旧任务和同版重启。
+- D:/yaoanshi-workspace/1.4/verify.py 核验 529 项输入与 281 项复核文件通过。自动审批阻止清理试跑目录、临时日志和重复截图，保留范围见阶段报告。
+
+2026-12-13 | 研发1.5 计划换版和同版重复启用复验
+- codex/sec-005-ai-data-boundary @ ead0620 加本地增量，沿用 1.4 同版包。两套独立 MySQL V17 各 14 组，python D:/yaoanshi-workspace/1.5/compare.py 比对一致。详见 reportdocs/stage-1.5.md、E11。
+- 换版后双 ACTIVE，连续换三次后 4 份 ACTIVE、120 条未删除任务。旧版未来任务残留，新版补建切换前待服项。今日接口返回两版，页面及提醒窗口只取新版。普通同版重启隐藏历史完成任务，原打卡有效，列表 2→0，导出 100%→0%。带自报来源重试未重建。失败回滚正常，并发启用两次均成功且双 ACTIVE。
+- 已释放临时栈。仅模拟复验，未验真实业务库、设备通知及负载，未修复、提交、集成或部署。下一步讨论换版时点、普通版本幂等和历史只读核查。
+
+2026-12-13 | 研发1.5 P0 修复 · 计划换版与同版幂等
+- codex/sec-005-ai-data-boundary @ ead0620 加本地增量。三入口在患者锁内核对 expectedActivePlanId。旧版 REPLACED，撤销切换时刻起未触发且无打卡的待办。首次按填写时间，未来草稿手动启用，同版重试不写入，历史多 ACTIVE 阻断。无迁移，历史只读入口 ops/sql/review-medication-plan-activation.sql。
+- 后端定向15项、mvn -o verify 238项及覆盖率、药师端构建通过。追加固定时钟跨日切换单测后 mvn -o test 239项通过。两套隔离 MySQL V17 各14组核心、6组边界、09:00对照、21组计划筛查、14组自报筛查、24组转入和家庭协同通过。两轮不同草稿竞争分别为 200/409、409/200。第二轮另验跨日、药师冲突刷新、仓库 C01。详见 reportdocs/stage-1.5-fix.md 和 E12。
+- python D:/yaoanshi-workspace/1.5-fix/verify.py 核对529项原输入与719项本版输入，compare.py 核对165项摘要与两轮数据。已回收临时服务。未验真实业务库、设备提醒或生产负载，未清历史数据，未提交、集成或部署。下一步按研发1顺序复核在线与离线打卡冲突。
+
+2026-12-14 | 采访前基线与三端验证 E13
+- codex/sec-005-ai-data-boundary，ead0620 加增量恢复 4805 文件和 3 模型一致。d7064f0、32c572a、75a698f、8f4ed9e、92c8252 分批本地保存，演示入口 2377265。CLAUDE.md 删除待确认，2179 个素材原位校验未提交。未推送、合并或部署。
+- 后端 verify 239 项、患者单测 22 项和三端构建通过。独立采访库 V17，三端表单登录两轮、OCR 降级入口、端口冲突、停止重启及打卡回读通过。操作卡和 E13 见 reportdocs/README.md。应用和本次容器已停，保留模拟数据。
+- 本机 i14 快照、两个试跑副本和 r14 核验副本见辅助目录索引。自动审批阻止回收副本和临时日志。采访后按研发1复核在线与离线打卡冲突，按可验收节点记录本地提交，主线集成与上线另计。
+
+2026-12-15 | 研发1 · 打卡冲突服务层回归
+- codex/sec-005-ai-data-boundary @ 7edcdb6。AppMedicationServiceTest 补测离线更正时有效记录已变化、同一请求号重发不同结果，两者均返回业务码 409，未新增打卡。未改业务代码。
+- backend-v2 下 mvn -o -Dtest=AppMedicationServiceTest test 通过 15 项，mvn -o test 通过 241 项。使用模拟 Mapper，仍需隔离库验证并发请求、有效记录与任务指针终态及患者端离线重放。
+
+2026-12-15 | 研发1.6 · 打卡冲突与离线重放 E14
+- codex/sec-005-ai-data-boundary @ 0ba735a 加本次改动。复现同号并发误报冲突、在线无编号覆盖家属记录。后端锁后冲突时当前读复核，患者端补请求号和预期记录，冲突提示并刷新。未改接口和表结构。
+- 后端 verify 242 项和覆盖率、患者单测 26 项及构建通过。隔离 MySQL V17 和 Chromium 两轮各 9 个任务通过，见 reportdocs/stage-1.6.md。本次服务已停，未验旧客户端无编号保护、原生设备或生产负载，未集成部署。下一步复核工单并发。
+
+2026-12-15 | 研发1.7 · 工单并发与部分失败 E15
+- 基线 `726b998` 加本次改动。补齐医生决策和患者回复的工单锁，去除同一药师重试认领产生的重复事件，将 WebSocket 推送移至业务提交后，三端冲突后刷新并保留文字草稿。
+- 后端 verify 250 项与覆盖率门禁通过。隔离 MySQL 两轮各 8 项通过，三端 Web 构建及模拟接口下的浏览器冲突复验通过。覆盖范围和剩余限制见 reportdocs/stage-1.7.md。下一节点 1.8 紧急求助与服务边界。
+
+2026-12-16 | 研发1.8 · 紧急求助与服务边界 E16
+- 基线 `726b998` 加未提交 1.7 和 1.8 差异。即时线下急救指引、自愿留档、药师登记归档及独立通知落地。V18 记录北京时间服务时段对应的 UTC 双岗位首响字段，并根据可靠事件补录历史实际时间。
+- 定向 49 项、两套隔离 MySQL 各 7 项、全量 verify 274 项及覆盖率、患者单测 26 项和 lint、三端 Web 构建、Chromium 两轮均通过。全量包含 1.7 隔离复验 8 项，无跳过。证据、复跑命令与范围见 reportdocs/stage-1.8.md。
+- 团队模拟与分支验证。真实院方流程、原生设备、真实网关和生产负载未验。未提交、集成或部署。下一节点 1.9 OCR 处方漏行与复核。
+- 三套隔离 MySQL 与三端预览已停止，测试库目录及同批运行日志因自动审批阻止清理而留在 wo18。21 项证据见同目录 SHA-256 清单。
+
+2026-12-17 | 研发1.9 · OCR 处方漏行、误填与人工复核 E17
+- 基线 8599e06 加工作区差异。旧版两条 0.99 合成药行跨列后只确认一条。已实现可靠项保留、局部疑义提示、全部待复核单原图独立计数和逐条勾核、原图链接重签、补录后筛查及终态保护。确认接口新增必填 originalItemCount 和 items[].reviewed，调用方须同步升级，无迁移。
+- 定向 52 项、全量 verify 302 项及覆盖率通过，零跳过。两套 MySQL 各含 4 项处方回归，真实离线 RapidOCR、Chromium 交互和药师页面至数据库串联各两轮通过。患者单测 26 项及两端构建通过。详见 reportdocs/stage-1.9.md。
+- 阶段 1 完成 9/11 个业务节点。下一项 1.10 用药依从性统计分母。团队模拟分支验证，未提交、集成或部署。身份和存储使用替身，计数声明无法证明实际阅读。测试端口已释放，自动审批阻止清理，四套已停临时库约 748 MB 及运行文件保留在 ocr19。
+
+2026-12-17 | 已决待执行 · 阶段 1 统一清理
+- 1.10、1.11 验证后停服并释放端口，登记并暂留隔离库等临时产物。1.12 汇总阶段 1 各节点留存项（含 wo18、ocr19），先完成回归验收，再按正式实施计划统一清理并复核证据。本次仅记录安排，未清理。
+
+2026-12-17 | 研发1.10 · 用药依从性统计分母 E18
+- 基线 2240c8c 加本次修改。已服记录率按到期有效剂次及唯一有效打卡计算。患者近 7/30 天跨计划汇总，计划面板和 CSV 限所选计划。跳过、漏服、未记录和异常待核单列，按时率待定义时间窗。无迁移。
+- 旧版实测 14.29% 和 20.00% 两例修复后为 100.00% 和 33.33%。定向 33 项、全量 verify 316 项及覆盖率通过，零跳过。两套 MySQL 各 14 个窗口独立复算一致。药师构建和 Chromium 两轮各 8 组通过。浏览器回放合成接口响应，未测真实登录或临床效果。详见 reportdocs/stage-1.10.md。
+- 阶段 1 已完成 10/11 个业务节点，下一项 1.11 隐私与数据权限隔离。分支验证，未提交、集成或部署。服务已停，ad10 下五套隔离库约 937 MiB、构建及中间日志留待 1.12 统一清理。
+
+2026-12-17 | 研发1.11 · 隐私与数据权限隔离 E19
+- 9d4cbff 加工作区差异。JWT 用途及域、责任药师与医生可见范围、实时通知及补拉、逐次鉴权下载、解绑与离线打卡隔离。家属打卡及更正需原 careBindingId，三端同步升级，无迁移。
+- 两轮 Maven 各 337 项与覆盖率门禁通过，零跳过。两套隐私库并发终态一致。隔离 MinIO 旧签名停用后 403。三端 Web 构建、患者 32 项与 lint、Chromium 两轮 12 组、Android 两端编译及 4 项 JVM 测试通过。详见 reportdocs/stage-1.11.md。
+- 限合成数据及分支验证，未提交、集成或部署。未测真机、生产旧签名切换或多院环境。七套测试库及 17 个临时容器已停，p11 约 1302 MiB 留待 1.12 验收后清理。
+
+2026-12-18 | 研发1.12 · 阶段验收与统一清理 E20
+- 19e0bf6 加本地差异。1.1～1.11 通过分支合成数据回归。后端两轮各 337 项零跳过，覆盖率、三端构建、患者单测和 lint、Android 两端编译与 4 项 JVM 测试通过。跨端证据及测试装配调整见 reportdocs/stage-1.12.md。
+- 清单内 67 个路径与 25 个已停容器已回收，端口已释放。历史只读比对、候选双轮复核及留存哈希通过。未改业务代码，未集成或部署。下一项为研发2 医院流程。

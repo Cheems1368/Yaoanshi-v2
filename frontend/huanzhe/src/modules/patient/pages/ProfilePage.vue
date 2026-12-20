@@ -19,6 +19,9 @@
 
     <ion-content class="custom-content">
       <div class="container">
+        <CareIdentity />
+        <ion-button fill="outline" expand="block" router-link="/family-accounts">{{ careState.account?.accountType === 'FAMILY' ? '我的照护关系' : '亲情号管理' }}</ion-button>
+        <CareOperator :actor="lastOperator" label="最近资料修改" />
         <!-- 头像区域 -->
         <div class="avatar-section">
           <div class="avatar-container" @click="isEditing ? selectAvatar() : null">
@@ -32,7 +35,7 @@
           <!-- 实名认证状态 -->
           <div v-if="profileData.isRealNameVerified" class="verification-badge">
             <ion-icon :icon="checkmarkCircleOutline" class="badge-icon"></ion-icon>
-            <span class="badge-text">已实名认证</span>
+            <span class="badge-text">实名资料已确认</span>
           </div>
         </div>
 
@@ -49,7 +52,7 @@
                 <div class="info-value">{{ profileData.name }}</div>
               </div>
               <div class="info-item">
-                <div class="info-label">手机号</div>
+                <div class="info-label">联系手机号</div>
                 <div class="info-value">{{ profileData.phone }}</div>
               </div>
               <div class="info-item">
@@ -69,7 +72,7 @@
                 <div class="info-value">{{ profileData.idType }}</div>
               </div>
               <div v-if="profileData.realNameVerifiedTime" class="info-item">
-                <div class="info-label">认证时间</div>
+                <div class="info-label">资料确认时间</div>
                 <div class="info-value">{{ formatDate(profileData.realNameVerifiedTime) }}</div>
               </div>
               <div class="info-item">
@@ -87,7 +90,7 @@
               </ion-item>
 
               <ion-item class="edit-item">
-                <ion-label position="stacked">手机号 *</ion-label>
+                <ion-label position="stacked">联系手机号 *</ion-label>
                 <ion-input v-model="editForm.phone" type="tel" placeholder="请输入手机号" :class="{ 'ion-invalid': errors.phone }"></ion-input>
                 <div v-if="errors.phone" class="error-message">{{ errors.phone }}</div>
               </ion-item>
@@ -107,7 +110,11 @@
                 <div v-if="errors.gender" class="error-message">{{ errors.gender }}</div>
               </ion-item>
 
-              <div class="info-tip">实名材料已做后台归档，当前页面不展示也不重新收集件号。</div>
+              <ion-item class="edit-item">
+                <ion-input v-model="editForm.idCard" label="身份证资料（重新填写以更正）" label-placement="stacked" :maxlength="18" autocomplete="off" placeholder="留空保留原材料" />
+              </ion-item>
+              <ion-item class="edit-item"><ion-checkbox v-model="editForm.confirmIdentity">确认本次实名资料</ion-checkbox></ion-item>
+              <div class="info-tip">证件原文不回显。资料确认表示信息已填写并通过格式检查。</div>
             </div>
           </ion-card-content>
         </ion-card>
@@ -301,10 +308,10 @@
             <div v-else class="family-list">
               <div v-for="binding in familyBindings" :key="binding.id" class="family-row">
                 <div>
-                  <div class="family-name">{{ binding.displayName || '亲友' }}</div>
-                  <div class="family-meta">{{ binding.mobileMasked }} · {{ relationshipText(binding.relationshipType) }}</div>
+                  <div class="family-name">{{ binding.familyDisplayName || '亲友' }}{{ binding.status === 'PENDING' ? '（待确认）' : '' }}</div>
+                  <div class="family-meta">{{ binding.familyMobileMasked }} · {{ relationshipText(binding.relationshipType || '') }}</div>
                 </div>
-                <ion-button fill="clear" color="danger" size="small" @click="confirmUnbind(binding)">解绑</ion-button>
+                <ion-button fill="clear" color="danger" size="small" @click="confirmUnbind(binding)">{{ binding.status === 'PENDING' ? '撤销邀请' : '解绑' }}</ion-button>
               </div>
             </div>
 
@@ -351,9 +358,14 @@
 </template>
 
 <script setup lang="ts">
+import { careState } from '@/app/careSession'
+import CareIdentity from '@/shared/components/CareIdentity.vue'
+import CareOperator from '@/shared/components/CareOperator.vue'
+import type { CareOperatorDTO } from '@/modules/patient/api/mvp'
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import {
+  IonCheckbox,
   IonButton,
   IonButtons,
   IonCard,
@@ -382,7 +394,7 @@ import { patientSession } from '@/app/session'
 import {
   appAuthService,
   patientService,
-  type AppFamilyBindingDTO,
+  type FamilyBindingDTO,
   type PatientProfileDTO,
   type PatientHealthProfileDTO
 } from '@/modules/patient/api/mvp'
@@ -393,11 +405,12 @@ import { cancelAllMedicationReminders } from '@/modules/patient/services/localMe
 
 const router = useRouter()
 
+const lastOperator = ref<CareOperatorDTO | null>(null)
 const isEditing = ref(false)
 const logoutLoading = ref(false)
 const healthData = ref<HealthData | null>(null)
 const canManageFamily = ref(false)
-const familyBindings = ref<AppFamilyBindingDTO[]>([])
+const familyBindings = ref<FamilyBindingDTO[]>([])
 const familyLoading = ref(false)
 const familySaving = ref(false)
 let familyRequestEpoch = 0
@@ -434,6 +447,8 @@ const profileData = reactive<UserProfile>({
 })
 
 const editForm = reactive({
+  idCard: '',
+  confirmIdentity: false,
   name: '',
   phone: '',
   age: 0,
@@ -484,6 +499,8 @@ const goToQuestionnaire = () => {
 
 const startEdit = () => {
   isEditing.value = true
+  editForm.idCard = ''
+  editForm.confirmIdentity = false
   Object.assign(editForm, {
     name: profileData.name,
     phone: profileData.phone,
@@ -500,6 +517,8 @@ const startEdit = () => {
 
 const cancelEdit = () => {
   isEditing.value = false
+  editForm.idCard = ''
+  editForm.confirmIdentity = false
   clearErrors()
 }
 
@@ -524,6 +543,7 @@ const toHealthData = (serverData: PatientHealthProfileDTO): HealthData => ({
 })
 
 const applyProfileSnapshot = (serverData: PatientProfileDTO) => {
+  lastOperator.value = serverData.careOperator ?? null
   const emergencyContact = {
     name: serverData.emergencyContact?.name || profileData.emergencyContact.name,
     phone: serverData.emergencyContact?.phone || profileData.emergencyContact.phone,
@@ -595,6 +615,8 @@ const saveProfile = async () => {
   try {
     const response = await patientService.updateProfile({
       name: editForm.name,
+      ...(editForm.idCard.trim() ? { idCard: editForm.idCard.trim(), idType: '身份证' } : {}),
+      ...(editForm.confirmIdentity ? { realNameVerified: true } : {}),
       phone: editForm.phone,
       age: editForm.age,
       gender: editForm.gender,
@@ -613,6 +635,8 @@ const saveProfile = async () => {
     }
 
     isEditing.value = false
+    editForm.idCard = ''
+    editForm.confirmIdentity = false
 
     const toast = await toastController.create({
       message: '资料保存成功',
@@ -764,7 +788,7 @@ const addFamilyBinding = async () => {
     familyForm.familyDisplayName = ''
     familyForm.relationshipType = 'OTHER'
     await loadFamilyBindings()
-    const toast = await toastController.create({ message: '亲情号绑定成功', duration: 1800, color: 'success' })
+    const toast = await toastController.create({ message: '照护邀请已发送，待亲友确认', duration: 1800, color: 'success' })
     await toast.present()
   } catch (error: any) {
     if (expectedMutationEpoch !== familyMutationEpoch
@@ -777,14 +801,14 @@ const addFamilyBinding = async () => {
   }
 }
 
-const confirmUnbind = async (binding: AppFamilyBindingDTO) => {
+const confirmUnbind = async (binding: FamilyBindingDTO) => {
   const alert = await alertController.create({
-    header: '确认解绑亲情号？',
-    message: `解绑后 ${binding.displayName || '该亲友'} 将无法协助查看与打卡。`,
+    header: binding.status === 'PENDING' ? '撤销邀请？' : '确认解绑亲情号？',
+    message: binding.status === 'PENDING' ? '撤销后家属将无法接受这份邀请。' : `解绑后 ${binding.familyDisplayName || '该亲友'} 将无法协助查看与打卡。`,
     buttons: [
       { text: '取消', role: 'cancel' },
       {
-        text: '确认解绑',
+        text: binding.status === 'PENDING' ? '确认撤销' : '确认解绑',
         role: 'destructive',
         handler: () => {
           const expectedAccountSubject = patientSession.getAccountSubject()

@@ -1,5 +1,6 @@
 import { createRouter, createWebHistory } from 'vue-router'
 import { useUserStore } from '@/store/user'
+import { isNative } from '@/utils/native'
 
 const routes = [
   {
@@ -9,7 +10,7 @@ const routes = [
     meta: { requiresAuth: false, title: '药师登录' }
   },
   {
-    path: '/mobile/workorders',
+    path: '/mobile/workorders/:id?',
     name: 'MobileWorkOrders',
     component: () => import('@/views/mobile/MobileWorkOrders.vue'),
     meta: { requiresAuth: true, title: '移动工单' }
@@ -95,18 +96,22 @@ router.beforeEach(async (to, _from, next) => {
   const userStore = useUserStore()
   await userStore.restoreSession()
   document.title = `${to.meta.title || '药师工作台'} - 药按时`
+  if (isNative && to.path !== '/login' && !to.path.startsWith('/mobile/workorders')) {
+    next('/mobile/workorders')
+    return
+  }
 
   if (userStore.isLoggedIn && !userStore.userInfo.id) {
     await userStore.initUserInfo()
   }
 
   if (to.meta.requiresAuth && !userStore.isLoggedIn) {
-    next('/login')
+    next({ path: '/login', query: { redirect: to.fullPath } })
     return
   }
 
   if (to.path === '/login' && userStore.isLoggedIn) {
-    next('/dashboard')
+    next(isNative ? '/mobile/workorders' : '/dashboard')
     return
   }
 

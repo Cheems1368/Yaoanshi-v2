@@ -1,10 +1,12 @@
 import { createRouter, createWebHistory } from '@ionic/vue-router'
 import type { RouteRecordRaw } from 'vue-router'
+import { authenticatedEntry, refreshCareAccount } from '@/app/careSession'
 import TabsPage from '@/modules/app/pages/TabsPage.vue'
 import { patientSession } from '@/app/session'
 import { httpService } from '@/shared/http/client'
 
 const routes: Array<RouteRecordRaw> = [
+  { path: '/family-accounts', component: () => import('@/modules/patient/pages/FamilyAccountsPage.vue'), meta: { requiresAuth: true } },
   {
     path: '/',
     redirect: '/login'
@@ -121,25 +123,24 @@ const router = createRouter({
   routes
 })
 
-const resolveAuthenticatedHome = () => {
-  const gateState = patientSession.getGateState()
-  if (!gateState.isBound) {
-    return '/realname'
-  }
-  return '/tabs/home'
-}
-
 const offlineRoutes = new Set(['/tabs/home', '/tabs/medication', '/medication-reminder'])
 
 router.beforeEach(async (to, _from, next) => {
   await httpService.restoreSession()
+  const loggedIn = patientSession.getGateState().loggedIn
+  let account = null
+  if (loggedIn && patientSession.getAuthStatus() !== 'offline' && !to.meta?.public) {
+    try { account = await refreshCareAccount() }
+    catch { next(false); return }
+  }
   const gateState = patientSession.getGateState()
   const isPublicRoute = Boolean(to.meta?.public)
   const requiresAuth = Boolean(to.meta?.requiresAuth)
   const requiresBinding = Boolean(to.meta?.requiresBinding)
 
   if (to.path === '/login' && gateState.loggedIn) {
-    next(resolveAuthenticatedHome())
+    if (patientSession.getAuthStatus() === 'offline') { next('/tabs/medication'); return }
+    try { next(authenticatedEntry(await refreshCareAccount())) } catch { next(false) }
     return
   }
 
@@ -158,8 +159,15 @@ router.beforeEach(async (to, _from, next) => {
     return
   }
 
+  if (account && !account.bound && to.path !== '/family-accounts'
+      && (account.accountType === 'FAMILY' || account.pendingInvitationCount > 0)) {
+    next('/family-accounts'); return
+  }
+  if (account?.accountType === 'FAMILY' && to.path === '/realname') {
+    next(authenticatedEntry(account)); return
+  }
   if (requiresBinding && !gateState.isBound) {
-    next('/realname')
+    next(account ? authenticatedEntry(account) : '/realname')
     return
   }
 

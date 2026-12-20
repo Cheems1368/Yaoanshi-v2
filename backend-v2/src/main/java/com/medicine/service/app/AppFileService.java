@@ -10,15 +10,14 @@ import com.medicine.config.ObjectStorageProperties;
 import com.medicine.domain.file.FileAsset;
 import com.medicine.repository.file.FileAssetMapper;
 import com.medicine.service.auth.AppPatientService;
+import com.medicine.service.storage.AttachmentUploadKey;
 import com.medicine.service.storage.S3CompatibleObjectStorage;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
-import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.Set;
-import java.util.UUID;
 
 @Service
 public class AppFileService {
@@ -58,26 +57,20 @@ public class AppFileService {
         this.fileAssetMapper = fileAssetMapper;
     }
 
-    public FilePresignResponse presign(FilePresignRequest request) {
+    public FilePresignResponse presign(String subject, FilePresignRequest request) {
         validateRequest(request);
 
+        AppPatientService.AccessContext context = appPatientService.requireAccessContext(subject);
         String businessType = normalizeBusinessType(request.getBusinessType());
         String contentType = normalizeContentType(request.getContentType());
-        String objectKey = resolveObjectPrefix(businessType) + "/" + LocalDate.now() + "/" + UUID.randomUUID() + resolveExtension(request.getFilename(), contentType);
+        String objectKey = AttachmentUploadKey.create(context, businessType, resolveExtension(contentType));
         FilePresignResponse response = new FilePresignResponse();
         response.setObjectKey(objectKey);
         response.setUploadUrl(objectStorage.createPresignedUploadUrl(objectKey));
-        response.setDownloadUrl("PRESCRIPTION".equals(businessType) ? objectStorage.createPresignedDownloadUrl(objectKey) : null);
         response.setBucket(objectStorageProperties.getBucket());
         response.setFilename(request.getFilename().trim());
         response.setContentType(contentType);
         response.setSizeBytes(request.getSizeBytes());
-        return response;
-    }
-
-    public FilePresignResponse presign(String subject, FilePresignRequest request) {
-        FilePresignResponse response = presign(request);
-        AppPatientService.AccessContext context = appPatientService.requireAccessContext(subject);
         LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
         FileAsset fileAsset = new FileAsset();
         fileAsset.setBucket(response.getBucket());
@@ -91,30 +84,42 @@ public class AppFileService {
         fileAsset.setBusinessType(normalizeBusinessType(request.getBusinessType()));
         fileAsset.setScanStatus("PRESIGNED");
         fileAsset.setCleanupAttemptCount(0);
-        applyAudit(fileAsset, "app-file-presign", now);
+        applyAudit(fileAsset, context.patient().getTenantId(), now);
         fileAssetMapper.insert(fileAsset);
         response.setFileAssetId(fileAsset.getId());
         return response;
     }
 
+    @org.springframework.transaction.annotation.Transactional
     public FileAssetDTO register(String subject, FileRegisterRequest request) {
         validateRegisterRequest(request);
         AppPatientService.AccessContext context = appPatientService.requireAccessContext(subject);
         String businessType = normalizeBusinessType(request.getBusinessType());
         String contentType = normalizeContentType(request.getContentType());
+        String objectKey = StringUtils.hasText(request.getObjectKey()) ? request.getObjectKey().trim() : null;
+        if (objectKey != null && objectKey.contains("/owned/")) {
+            AttachmentUploadKey.requireOwned(context, businessType, objectKey);
+        }
         LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
-
         FileAsset fileAsset = request.getFileAssetId() == null
-                ? fileAssetMapper.selectByObjectKeyAndTenant(1L, request.getObjectKey().trim())
-                : fileAssetMapper.selectByIdAndTenant(1L, request.getFileAssetId());
+                ? fileAssetMapper.selectByObjectKeyAndTenant(context.patient().getTenantId(), objectKey)
+                : fileAssetMapper.selectByIdAndTenant(context.patient().getTenantId(), request.getFileAssetId());
+        if (objectKey == null && fileAsset != null) objectKey = fileAsset.getObjectKey();
+        if (objectKey == null || !AttachmentUploadKey.belongsToCareContext(context, businessType, objectKey)) {
+            throw new BusinessException(400, "FILE_ASSET_INVALID");
+        }
+        if (fileAsset == null || objectKey.contains("/owned/")) {
+            AttachmentUploadKey.requireOwned(context, businessType, objectKey);
+        }
         if (fileAsset != null) {
-            if (!context.appAccount().getId().equals(fileAsset.getUploadedById())
+            if (!objectKey.equals(fileAsset.getObjectKey()) || !context.appAccount().getId().equals(fileAsset.getUploadedById())
                     || !businessType.equals(fileAsset.getBusinessType()) || !"PRESIGNED".equals(fileAsset.getScanStatus())
                     || !request.getOriginalFilename().trim().equals(fileAsset.getOriginalFilename())
                     || !contentType.equals(fileAsset.getMimeType()) || !request.getSizeBytes().equals(fileAsset.getSizeBytes())) {
                 throw new BusinessException(400, "FILE_ASSET_INVALID");
             }
             fileAsset.setSha256(StringUtils.hasText(request.getSha256()) ? request.getSha256().trim() : null);
+            objectStorage.requireUploadedSize(objectKey, request.getSizeBytes());
             fileAsset.setScanStatus("PENDING");
             fileAsset.setUpdater("app-file");
             fileAsset.setUpdateTime(now);
@@ -136,9 +141,10 @@ public class AppFileService {
             fileAsset.setUploadedByType(context.operatorType());
             fileAsset.setUploadedById(context.appAccount().getId());
             fileAsset.setBusinessType(businessType);
+            objectStorage.requireUploadedSize(objectKey, request.getSizeBytes());
             fileAsset.setScanStatus("PENDING");
             fileAsset.setCleanupAttemptCount(0);
-            applyAudit(fileAsset, "app-file", now);
+            applyAudit(fileAsset, context.patient().getTenantId(), now);
             fileAssetMapper.insert(fileAsset);
         }
 
@@ -181,9 +187,6 @@ public class AppFileService {
             throw new BusinessException(ErrorCode.FILE_UPLOAD_INVALID_TYPE.getCode(), ErrorCode.FILE_UPLOAD_INVALID_TYPE.getMessage());
         }
         validateRequest(toPresignRequest(request));
-        if (request.getFileAssetId() == null && !request.getObjectKey().trim().startsWith(resolveObjectPrefix(businessType) + "/")) {
-            throw new BusinessException(ErrorCode.FILE_UPLOAD_INVALID_TYPE.getCode(), ErrorCode.FILE_UPLOAD_INVALID_TYPE.getMessage());
-        }
     }
 
     private FilePresignRequest toPresignRequest(FileRegisterRequest request) {
@@ -211,21 +214,7 @@ public class AppFileService {
         return normalized;
     }
 
-    private String resolveObjectPrefix(String businessType) {
-        return switch (businessType) {
-            case "HELP_ORDER_IMAGE" -> "help-orders/images";
-            case "HELP_ORDER_AUDIO" -> "help-orders/audio";
-            case "HELP_ORDER_AUDIO_TRANSCRIPT_SOURCE" -> "help-orders/audio-transcript-source";
-            default -> "prescriptions";
-        };
-    }
-
-    private String resolveExtension(String filename, String contentType) {
-        String trimmed = filename == null ? "" : filename.trim();
-        int dotIndex = trimmed.lastIndexOf('.');
-        if (dotIndex > -1 && dotIndex < trimmed.length() - 1) {
-            return trimmed.substring(dotIndex);
-        }
+    private String resolveExtension(String contentType) {
         return switch (contentType.trim().toLowerCase()) {
             case "image/png" -> ".png";
             case "image/webp" -> ".webp";
@@ -244,12 +233,12 @@ public class AppFileService {
         return ALLOWED_IMAGE_CONTENT_TYPES.contains(contentType);
     }
 
-    private void applyAudit(com.medicine.domain.common.BaseEntity entity, String operator, LocalDateTime now) {
-        entity.setCreator(operator);
+    private void applyAudit(com.medicine.domain.common.BaseEntity entity, Long tenantId, LocalDateTime now) {
+        entity.setCreator("app-file");
         entity.setCreateTime(now);
-        entity.setUpdater(operator);
+        entity.setUpdater("app-file");
         entity.setUpdateTime(now);
         entity.setDeleted(false);
-        entity.setTenantId(1L);
+        entity.setTenantId(tenantId);
     }
 }

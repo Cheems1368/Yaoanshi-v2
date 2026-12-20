@@ -6,9 +6,10 @@ import java.time.LocalDateTime;
 
 public class MedicationCheckinRecord extends BaseEntity {
 
+    private String clientRequestId;
+
     private Long doseTaskId;
     private Long patientId;
-    private String clientRequestId;
     private String operatorType;
     private Long operatorId;
     private String result;
@@ -33,14 +34,6 @@ public class MedicationCheckinRecord extends BaseEntity {
 
     public void setPatientId(Long patientId) {
         this.patientId = patientId;
-    }
-
-    public String getClientRequestId() {
-        return clientRequestId;
-    }
-
-    public void setClientRequestId(String clientRequestId) {
-        this.clientRequestId = clientRequestId;
     }
 
     public String getOperatorType() {
@@ -114,4 +107,7 @@ public class MedicationCheckinRecord extends BaseEntity {
     public void setIsEffective(Boolean effective) {
         isEffective = effective;
     }
+
+    public String getClientRequestId() { return clientRequestId; }
+    public void setClientRequestId(String value) { clientRequestId = value; }
 }

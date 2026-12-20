@@ -33,6 +33,14 @@ import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
 class AppDdiScreeningServiceTest {
+    @Test
+    void shouldUseTheRequestedTenantForProfessionalMedicationContext() {
+        var result = appDdiScreeningService.screenPlanDrugsDetailed(2L, 201L, List.of("Tenant-two test medication"));
+        assertThat(result.getAlerts()).isEmpty();
+        org.mockito.Mockito.verify(selfReportedMedicationMapper).selectActiveByPatientId(2L, 201L);
+        org.mockito.Mockito.verify(patientHealthProfileMapper).selectByPatientId(2L, 201L);
+        org.mockito.Mockito.verify(ddiRuleMapper).selectActiveRules(2L);
+    }
 
     @Mock
     private AppPatientService appPatientService;
@@ -57,6 +65,28 @@ class AppDdiScreeningServiceTest {
 
     @InjectMocks
     private AppDdiScreeningService appDdiScreeningService;
+
+    @Test
+    void selfReportScreensPairsAndPendingSourcesWithoutChangingPrescriptionScope() {
+        DdiRule rule = new DdiRule();
+        rule.setRuleCode("PAIR");
+        rule.setDrugAName("Alpha");
+        rule.setDrugBName("Beta");
+        rule.setSeverity("HIGH");
+        when(ddiRuleMapper.selectActiveRules(1L)).thenReturn(List.of(rule));
+        var pending = new com.medicine.domain.medication.SelfReportedMedication();
+        pending.setDrugName("Alpha");
+        pending.setStatus("PENDING");
+        pending.setWorkOrderId(77L);
+        when(selfReportedMedicationMapper.selectByPatientId(1L, 201L)).thenReturn(List.of(pending));
+        var patient = accessContext().patient();
+        var names = List.of("Alpha", "Alpha", "Beta");
+        var result = appDdiScreeningService.screenBatch(1L, patient, names, null);
+        assertThat(result.getAlerts()).hasSize(1);
+        assertThat(result.getAlerts().get(0).getSources()).containsExactlyInAnyOrder("BATCH", "PENDING");
+        assertThat(appDdiScreeningService.screenBatch(1L, patient, List.of("Beta"), 77L).getAlerts()).isEmpty();
+        assertThat(appDdiScreeningService.screenPatientMedications(201L, names).getAlerts()).isEmpty();
+    }
 
     @Test
     void shouldReturnContraindicationsBeforeMediumInteractions() {
@@ -175,6 +205,29 @@ class AppDdiScreeningServiceTest {
         assertThat(appResult.getAlerts().get(0).getType()).isEqualTo("INTERACTION");
         assertThat(appResult.getAlerts().get(0).getDrugA()).isEqualTo("Amoxicillin");
         assertThat(appResult.getAlerts().get(0).getDrugB()).isEqualTo("Warfarin");
+    }
+
+    @Test
+    void planScreeningExcludesOnlyTheBoundReportId() {
+        var source = new com.medicine.domain.medication.SelfReportedMedication();
+        source.setId(11L);
+        source.setDrugName("Drug A");
+        var sameName = new com.medicine.domain.medication.SelfReportedMedication();
+        sameName.setId(12L);
+        sameName.setDrugName("Drug A");
+        DdiRule rule = new DdiRule();
+        rule.setDrugAName("Drug A");
+        rule.setDrugBName("Drug B");
+        rule.setRuleCode("PAIR");
+        rule.setSeverity("HIGH");
+        when(ddiRuleMapper.selectActiveRules(2L)).thenReturn(List.of(rule));
+        when(selfReportedMedicationMapper.selectActiveByPatientId(2L, 201L))
+                .thenReturn(List.of(source), List.of(source, sameName));
+        var excluded = java.util.Set.of(11L);
+        assertThat(appDdiScreeningService.screenPlanDrugsDetailed(2L, 201L, List.of("Drug B"), excluded)
+                .getAlerts()).isEmpty();
+        assertThat(appDdiScreeningService.screenPlanDrugsDetailed(2L, 201L, List.of("Drug B"), excluded)
+                .getAlerts()).hasSize(1);
     }
 
     private AppPatientService.AccessContext accessContext() {

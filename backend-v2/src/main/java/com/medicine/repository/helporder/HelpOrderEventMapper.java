@@ -32,4 +32,12 @@ public interface HelpOrderEventMapper {
             ORDER BY create_time ASC, id ASC
             """)
     List<HelpOrderEvent> selectByHelpOrderId(@Param("tenantId") Long tenantId, @Param("helpOrderId") Long helpOrderId);
+
+    @Select("""
+            SELECT id, help_order_id, attachment_file_asset_id
+            FROM help_order_event
+            WHERE tenant_id = #{tenantId} AND help_order_id = #{orderId} AND id = #{eventId} AND deleted = 0
+            """)
+    HelpOrderEvent selectForAttachment(@Param("tenantId") Long tenantId, @Param("orderId") Long orderId,
+                                       @Param("eventId") Long eventId);
 }

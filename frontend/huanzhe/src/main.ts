@@ -1,5 +1,7 @@
 import { createApp } from 'vue'
 import App from './App.vue'
+import { usesNativePatientSession } from '@/utils/patientNative'
+import { startReminders as startPatientReminders } from '@/modules/patient/reminders/patientService'
 import { startReminders } from '@/modules/patient/reminders/service'
 import router from './router';
 import { appAuthService, patientService } from '@/modules/patient/api/mvp'
@@ -76,6 +78,7 @@ if (typeof window !== 'undefined') {
   const revalidateFamilyAccess = () => {
     const accountSubject = patientSession.getAccountSubject()
     if (patientSession.getAccountType() !== 'FAMILY'
+      || !patientSession.getCareBindingId()
       || !accountSubject
       || !patientSession.getAccessToken()
       || !navigator.onLine) return Promise.resolve(true)
@@ -150,6 +153,7 @@ const app = createApp(App)
   .component('EmptyState', EmptyState);
 
 router.isReady().then(() => {
+  if (usesNativePatientSession()) startPatientReminders()
   startReminders()
   app.mount('#app');
 });

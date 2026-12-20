@@ -27,6 +27,7 @@ function notifyOfflineCheckinConflict(cancelled = false) {
 }
 
 interface PendingCheckin {
+  careBindingId?: number
   clientRequestId: string
   doseTaskId: number
   existingCheckinId?: number
@@ -45,6 +46,7 @@ interface MedicalCacheState {
   version: 2
   accountSubject: string
   accountType?: string
+  careBindingId?: number
   tasksExpiresAt: number
   tasks: DoseTaskDTO[]
   pendingCheckins: CachedPendingCheckin[]
@@ -69,6 +71,7 @@ const emptyState = (): MedicalCacheState => ({
   version: 2,
   accountSubject: patientSession.getAccountSubject() ?? '',
   accountType: patientSession.getAccountType() ?? undefined,
+  careBindingId: patientSession.getCareBindingId() ?? undefined,
   tasksExpiresAt: 0,
   tasks: [],
   pendingCheckins: []
@@ -100,6 +103,7 @@ async function readState(): Promise<MedicalCacheState> {
           pendingCheckins: parsed.pendingCheckins.map((pending) => ({ ...pending, expiresAt: parsed.expiresAt }))
         }
       : parsed
+    if (normalized.careBindingId !== (patientSession.getCareBindingId() ?? undefined)) return emptyState()
     const now = Date.now()
     const pruned: MedicalCacheState = {
       ...normalized,
@@ -193,6 +197,7 @@ async function mergePendingCheckin(
       return enqueueIfMissing
     }
     existing.correction = {
+      careBindingId: payload.careBindingId,
       clientRequestId: payload.clientRequestId,
       result: payload.result,
       actualTakenAt: payload.actualTakenAt,
@@ -292,6 +297,7 @@ export async function submitOrQueueCheckin(
     return outcome
   }
   const payload: PendingCheckin = {
+    careBindingId: patientSession.getCareBindingId() ?? undefined,
     clientRequestId: makeRequestId(),
     doseTaskId: task.id,
     existingCheckinId: task.lastEffectiveCheckinId ?? undefined,
@@ -320,6 +326,7 @@ export async function submitOrQueueCheckin(
   try {
     if (payload.existingCheckinId) {
       submitted = await medicationService.correctCheckin(payload.existingCheckinId, {
+        careBindingId: payload.careBindingId,
         clientRequestId: payload.clientRequestId,
         result: payload.result,
         actualTakenAt: payload.actualTakenAt,
@@ -392,8 +399,10 @@ async function replayPendingCheckinsInternal(accountSubject: string) {
     let replaySnapshot: CachedPendingCheckin | undefined = pending
     try {
       while (replaySnapshot) {
+        if (replaySnapshot.careBindingId !== (patientSession.getCareBindingId() ?? undefined)) return synced
         const submitted = replaySnapshot.existingCheckinId
           ? await medicationService.correctCheckin(replaySnapshot.existingCheckinId, {
+              careBindingId: replaySnapshot.careBindingId,
               clientRequestId: replaySnapshot.clientRequestId,
               result: replaySnapshot.result,
               actualTakenAt: replaySnapshot.actualTakenAt,
@@ -401,6 +410,7 @@ async function replayPendingCheckinsInternal(accountSubject: string) {
               skipReason: replaySnapshot.skipReason
             })
           : await medicationService.submitCheckin({
+              careBindingId: replaySnapshot.careBindingId,
               clientRequestId: replaySnapshot.clientRequestId,
               doseTaskId: replaySnapshot.doseTaskId,
               result: replaySnapshot.result,
@@ -478,7 +488,8 @@ async function replayPendingCheckinsInternal(accountSubject: string) {
       const errorCode = (error as { code?: number })?.code
       const message = error instanceof Error ? error.message : ''
       if (errorCode === 40009 || errorCode === 40036 ||
-          message === 'DOSE_TASK_EDIT_WINDOW_EXPIRED' || message === 'DOSE_TASK_CANCELLED') {
+          message === 'DOSE_TASK_EDIT_WINDOW_EXPIRED' || message === 'DOSE_TASK_CANCELLED'
+          || message === 'CHECKIN_SYNC_CONFLICT') {
         const cachedTask = (await readState()).tasks.find((task) => task.id === pending.doseTaskId)
         let authoritativeTask: DoseTaskDTO | null = null
         if (cachedTask?.taskDate) {
@@ -576,6 +587,7 @@ export async function sealPendingCheckinsForSessionExpiry(expectedAccountSubject
       await secureMedicalCache.write({ value: JSON.stringify({
         version: 2,
         accountSubject: parsed.accountSubject,
+        careBindingId: parsed.version === 2 ? parsed.careBindingId : undefined,
         tasksExpiresAt: 0,
         tasks: [],
         pendingCheckins,

@@ -1,76 +1,79 @@
 package com.medicine.service.app;
 
-import com.medicine.api.dto.medication.SelfReportedMedicationCreateRequest;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.medicine.api.dto.ddi.AppDdiAlert;
+import com.medicine.api.dto.ddi.AppDdiScreenResult;
+import com.medicine.config.JwtProperties;
 import com.medicine.domain.helporder.HelpOrder;
-import com.medicine.domain.identity.AppAccount;
 import com.medicine.domain.identity.Patient;
-import com.medicine.domain.medication.SelfReportedMedication;
-import com.medicine.repository.helporder.HelpOrderEventMapper;
-import com.medicine.repository.helporder.HelpOrderMapper;
-import com.medicine.repository.medication.SelfReportedMedicationMapper;
-import com.medicine.service.auth.AppPatientService;
-import com.medicine.service.notification.NotificationDispatchService;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.extension.ExtendWith;
-import org.mockito.ArgumentCaptor;
-import org.mockito.InjectMocks;
-import org.mockito.Mock;
-import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.dao.DataAccessResourceFailureException;
 
+import java.time.LocalDateTime;
 import java.util.List;
+import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.*;
 
-@ExtendWith(MockitoExtension.class)
 class AppSelfReportedMedicationServiceTest {
-    @Mock private SelfReportedMedicationMapper selfReportedMedicationMapper;
-    @Mock private HelpOrderMapper helpOrderMapper;
-    @Mock private HelpOrderEventMapper helpOrderEventMapper;
-    @Mock private NotificationDispatchService notificationDispatchService;
-    @Mock private AppPatientService appPatientService;
-    @InjectMocks private AppSelfReportedMedicationService service;
+    private final AppDdiScreeningService ddi = mock(AppDdiScreeningService.class);
+    private final JwtProperties jwt = new JwtProperties();
+    private final SelfReportScreening screening = new SelfReportScreening(ddi, null, jwt, new ObjectMapper());
+    private final Patient patient = new Patient();
+    private final List<String> names = List.of("Alpha", "Beta");
 
-    @BeforeEach
-    void preparePatient() {
-        AppAccount account = new AppAccount();
-        account.setId(101L);
-        Patient patient = new Patient();
-        patient.setId(201L);
-        patient.setBoundByPharmacistId(301L);
-        when(appPatientService.requireAccessContext("patient")).thenReturn(
-                new AppPatientService.AccessContext(account, patient, "PATIENT"));
+    @Test
+    void confirmationBindsPatientBatchAndCurrentAlerts() {
+        jwt.setSecret(UUID.randomUUID().toString());
+        patient.setId(42L);
+        var result = new AppDdiScreenResult();
+        var alert = new AppDdiAlert();
+        alert.setSeverity("MEDIUM");
+        result.setAlerts(List.of(alert));
+        screening.issue(patient, names, result);
+        var token = result.getConfirmationToken();
+        assertThat(screening.confirmed(patient, names, result, token)).isTrue();
+        assertThat(screening.confirmed(patient, List.of("Alpha"), result, token)).isFalse();
+        patient.setId(43L);
+        assertThat(screening.confirmed(patient, names, result, token)).isFalse();
+        patient.setId(42L);
+        alert.setSeverity("HIGH");
+        assertThat(screening.confirmed(patient, names, result, token)).isFalse();
     }
 
     @Test
-    void optionalNotesMustStillProduceRequiredOrderDescription() {
-        SelfReportedMedicationCreateRequest request = new SelfReportedMedicationCreateRequest();
-        SelfReportedMedicationCreateRequest.DrugEntry drug = new SelfReportedMedicationCreateRequest.DrugEntry();
-        drug.setDrugName("合成药物");
-        request.setDrugs(List.of(drug));
-
-        service.create("patient", request, "NORMAL");
-
-        ArgumentCaptor<HelpOrder> order = ArgumentCaptor.forClass(HelpOrder.class);
-        verify(helpOrderMapper).insert(order.capture());
-        assertThat(order.getValue().getDescription()).isNotBlank().contains("合成药物");
+    void readTimeoutSurvivesSecondaryRollbackFailure() {
+        var failure = new org.springframework.transaction.TransactionSystemException("read rollback failed");
+        failure.initApplicationException(new org.springframework.dao.QueryTimeoutException("cancelled"));
+        var unexpected = new org.springframework.transaction.TransactionSystemException("unexpected failure");
+        when(ddi.screenBatch(1L, patient, names, null)).thenThrow(failure).thenThrow(unexpected);
+        assertThat(screening.evaluate(1L, patient, names, null)).isNull();
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> screening.evaluate(1L, patient, names, null))
+                .isSameAs(unexpected);
     }
 
     @Test
-    void withdrawalKeepsStoppedMedicationInPatientHistory() {
-        SelfReportedMedication medication = new SelfReportedMedication();
-        medication.setId(401L);
-        medication.setPatientId(201L);
-        medication.setStatus("PENDING");
-        medication.setDeleted(false);
-        when(selfReportedMedicationMapper.selectById(1L, 401L)).thenReturn(medication);
-
-        service.withdraw("patient", 401L);
-
-        verify(selfReportedMedicationMapper).update(medication);
-        assertThat(medication.getStatus()).isEqualTo("STOPPED");
-        assertThat(medication.getDeleted()).isFalse();
+    void failedReadIsUnknownUntilSuccessfulRetry() {
+        when(ddi.screenBatch(1L, patient, names, null)).thenThrow(new DataAccessResourceFailureException("offline"));
+        var order = new HelpOrder();
+        var now = LocalDateTime.now();
+        screening.apply(order, screening.evaluate(1L, patient, names, null), now);
+        assertThat(order.getScreeningStatus()).isEqualTo("PENDING_RECHECK");
+        assertThat(order.getScreeningRiskLevel()).isNull();
+        var result = new AppDdiScreenResult();
+        result.setCards(List.of());
+        result.setAlerts(List.of());
+        screening.apply(order, result, now);
+        assertThat(order.getScreeningRiskLevel()).isEqualTo("NONE");
+        var alert = new AppDdiAlert();
+        result.setAlerts(List.of(alert));
+        for (String severity : List.of("MEDIUM", "HIGH")) {
+            alert.setSeverity(severity);
+            screening.apply(order, result, now);
+            assertThat(order.getScreeningStatus()).isEqualTo("COMPLETED");
+            assertThat(order.getScreeningRiskLevel()).isEqualTo(severity);
+            assertThat(order.getPriority()).isEqualTo(severity.equals("HIGH") ? "URGENT" : "NORMAL");
+        }
     }
 }

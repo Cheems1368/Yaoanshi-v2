@@ -4,9 +4,9 @@
       <div class="login-container">
         <section class="hero-card">
           <p class="eyebrow">药按时 MVP</p>
-          <h1>患者登录</h1>
+          <h1>手机号登录</h1>
           <p class="hero-text">
-            请输入手机号和验证码登录，完成患者绑定后即可进入用药流程。
+            患者和家属均使用自己的手机号登录。家属接受照护邀请后，即可协助患者管理用药。
           </p>
         </section>
 
@@ -52,7 +52,7 @@
           </ion-button>
 
           <p class="tips-text">
-            登录后系统会自动检查患者绑定状态和当前生效的用药计划。
+            登录后会自动识别身份，进入本人用药或家属照护页面。
           </p>
         </section>
       </div>
@@ -64,9 +64,11 @@
 </template>
 
 <script setup lang="ts">
+import { authenticatedEntry, refreshCareAccount } from '@/app/careSession'
+import { usesNativePatientSession } from '@/utils/patientNative'
 import { computed, onBeforeUnmount, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { IonButton, IonContent, IonInput, IonLoading, IonPage, IonToast } from '@ionic/vue'
+import { IonButton, IonContent, IonInput, IonLoading, IonPage, IonToast, loadingController } from '@ionic/vue'
 import { patientSession } from '@/app/session'
 import { appAuthService, medicationService, patientService } from '@/modules/patient/api/mvp'
 
@@ -175,22 +177,24 @@ const handleLogin = async () => {
     const mobile = normalizedMobile.value
     const otpCode = normalizedOtpCode.value
     const deviceId = patientSession.ensureDeviceId()
+    patientSession.startLogin()
     const response = await appAuthService.login({
       mobile,
       otpCode,
       deviceId,
-      deviceName: 'patient-web',
-      platform: 'web'
+      deviceName: usesNativePatientSession() ? 'patient-android' : 'patient-web',
+      platform: usesNativePatientSession() ? 'ANDROID' : 'WEB'
     })
 
     patientSession.setDeviceId(response.data.deviceId || deviceId)
     patientSession.setMobile(mobile)
 
-    const gateState = await syncGateState()
+    const account = await refreshCareAccount()
+    await syncGateState()
     showMessage('登录成功')
 
     window.setTimeout(() => {
-      router.replace(gateState.isBound ? '/tabs/home' : '/realname')
+      router.replace(authenticatedEntry(account))
     }, 300)
   } catch (error: any) {
     const messages: Record<string, string> = {
@@ -205,6 +209,9 @@ const handleLogin = async () => {
 
 onBeforeUnmount(() => {
   stopCountdown()
+  void loadingController.getTop().then(overlay => {
+    if (overlay?.message === '登录中...') return overlay.dismiss()
+  })
 })
 </script>
 

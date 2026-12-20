@@ -57,7 +57,7 @@ class JwtAuthenticationFilterTest {
         MockHttpServletResponse response = new MockHttpServletResponse();
         MockFilterChain chain = new MockFilterChain();
 
-        when(jwtTokenService.parse("good-token")).thenReturn(claims);
+        when(jwtTokenService.parseAccessToken("good-token")).thenReturn(claims);
 
         jwtAuthenticationFilter.doFilter(request, response, chain);
 
@@ -66,7 +66,7 @@ class JwtAuthenticationFilterTest {
         assertThat(authentication.getName()).isEqualTo("13800138000");
         assertThat(authentication.getAuthorities()).extracting("authority").containsExactly("ROLE_PATIENT");
         assertThat(authentication.getDetails()).isSameAs(claims);
-        verify(jwtTokenService).parse("good-token");
+        verify(jwtTokenService).parseAccessToken("good-token");
     }
 
     @Test
@@ -76,11 +76,11 @@ class JwtAuthenticationFilterTest {
         MockHttpServletResponse response = new MockHttpServletResponse();
         MockFilterChain chain = new MockFilterChain();
 
-        when(jwtTokenService.parse("bad-token")).thenReturn(null);
+        when(jwtTokenService.parseAccessToken("bad-token")).thenReturn(null);
 
         jwtAuthenticationFilter.doFilter(request, response, chain);
 
         assertThat(SecurityContextHolder.getContext().getAuthentication()).isNull();
-        verify(jwtTokenService).parse("bad-token");
+        verify(jwtTokenService).parseAccessToken("bad-token");
     }
 }

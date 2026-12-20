@@ -6,6 +6,14 @@ import java.time.LocalDateTime;
 public class MedicationPlanItem extends BaseEntity {
 
     private Long planId;
+    private Long sourceSelfReportedMedicationId;
+    public Long getSourceSelfReportedMedicationId() { return sourceSelfReportedMedicationId; }
+    public void setSourceSelfReportedMedicationId(Long sourceSelfReportedMedicationId) { this.sourceSelfReportedMedicationId = sourceSelfReportedMedicationId; }
+
+    private String sourceDosage;
+    public String getSourceDosage() { return sourceDosage; }
+    public void setSourceDosage(String sourceDosage) { this.sourceDosage = sourceDosage; }
+
     private String drugName;
     private String drugSpec;
     private String dosage;

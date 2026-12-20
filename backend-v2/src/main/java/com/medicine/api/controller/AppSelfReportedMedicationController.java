@@ -10,7 +10,6 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
-import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.List;
@@ -26,12 +25,15 @@ public class AppSelfReportedMedicationController {
     }
 
     @PostMapping
-    public CommonResult<List<SelfReportedMedicationDTO>> create(
+    public CommonResult<?> create(
             @RequestBody SelfReportedMedicationCreateRequest request,
-            @RequestParam(value = "priority", required = false, defaultValue = "NORMAL") String priority,
             Authentication authentication
     ) {
-        return CommonResult.ok(service.create(authentication.getName(), request, priority));
+        var submission = service.create(authentication.getName(), request);
+        if (submission.confirmation() != null) {
+            return new CommonResult<>(409, "DDI_CONFIRMATION_REQUIRED", submission.confirmation());
+        }
+        return CommonResult.ok(submission.rows());
     }
 
     @GetMapping

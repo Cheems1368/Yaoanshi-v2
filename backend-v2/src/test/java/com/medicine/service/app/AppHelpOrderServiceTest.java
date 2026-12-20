@@ -23,7 +23,6 @@ import com.medicine.repository.identity.PatientMapper;
 import com.medicine.service.auth.AppPatientService;
 import com.medicine.service.helporder.HelpOrderVoiceTranscriptionService;
 import com.medicine.service.notification.NotificationDispatchService;
-import com.medicine.service.storage.S3CompatibleObjectStorage;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
@@ -48,6 +47,9 @@ import static org.mockito.Mockito.when;
 @ExtendWith(MockitoExtension.class)
 class AppHelpOrderServiceTest {
 
+    @org.mockito.Mock
+    private com.medicine.service.app.CareOperationService careOperations;
+
     @Mock
     private HelpOrderMapper helpOrderMapper;
 
@@ -59,9 +61,6 @@ class AppHelpOrderServiceTest {
 
     @Mock
     private FileAssetMapper fileAssetMapper;
-
-    @Mock
-    private S3CompatibleObjectStorage objectStorage;
 
     @Mock
     private NotificationDispatchService notificationDispatchService;
@@ -112,12 +111,16 @@ class AppHelpOrderServiceTest {
         request.setCategory("medication");
         request.setTitle("Need help");
         request.setPriority("urgent");
+        request.setServiceNotice("Client-provided notice");
 
         HelpOrderDTO result = appHelpOrderService.create("13800138000", request);
 
         assertThat(result.getId()).isEqualTo(900L);
         assertThat(result.getCategory()).isEqualTo("MEDICATION");
-        assertThat(result.getPriority()).isEqualTo("URGENT");
+        org.assertj.core.api.SoftAssertions.assertSoftly(softly -> {
+            softly.assertThat(result.getPriority()).isEqualTo("NORMAL");
+            softly.assertThat(result.getServiceNotice()).isNotEqualTo("Client-provided notice");
+        });
         assertThat(result.getStatus()).isEqualTo("SUBMITTED");
         assertThat(result.getDescription()).isEmpty();
         assertThat(insertedOrder.get().getResponsiblePharmacistId()).isEqualTo(302L);
@@ -134,6 +137,20 @@ class AppHelpOrderServiceTest {
                 anyMap(),
                 any(LocalDateTime.class)
         );
+    }
+
+    @Test
+    void shouldRejectPatientReplyForOfflineEmergency() {
+        HelpOrder order = ownOrder();
+        order.setRequiresOfflineEmergency(true);
+        when(appPatientService.requireAccessContext("13800138000")).thenReturn(accessContext());
+        when(helpOrderMapper.selectById(1L, 902L)).thenReturn(order);
+        HelpOrderReplyRequest request = new HelpOrderReplyRequest();
+        request.setContent("follow-up question");
+
+        assertThat(catchThrowableOfType(
+                () -> appHelpOrderService.reply("13800138000", 902L, request), BusinessException.class))
+                .hasMessage("HELP_ORDER_OFFLINE_EMERGENCY");
     }
 
     @Test
@@ -167,6 +184,9 @@ class AppHelpOrderServiceTest {
 
         HelpOrderDTO result = appHelpOrderService.reply("13800138000", 902L, request);
 
+        var lockOrder = org.mockito.Mockito.inOrder(helpOrderMapper);
+        lockOrder.verify(helpOrderMapper).lockOrder(1L, 902L);
+        lockOrder.verify(helpOrderMapper, org.mockito.Mockito.calls(1)).selectById(1L, 902L);
         assertThat(result.getId()).isEqualTo(902L);
         verify(notificationDispatchService).createAndDispatch(
                 eq(1L),
@@ -319,17 +339,24 @@ class AppHelpOrderServiceTest {
         event.setOperatorType("DOCTOR");
         event.setOperatorId(11L);
         event.setContent("doctor final decision");
+        event.setAttachmentFileAssetId(10L);
         event.setMetadataJson("{\"decisionResult\":\"ADOPTED\"}");
 
         when(appPatientService.requireAccessContext("13800138000")).thenReturn(accessContext());
         when(helpOrderMapper.selectById(1L, order.getId())).thenReturn(order);
         when(helpOrderEventMapper.selectByHelpOrderId(1L, order.getId())).thenReturn(List.of(event));
+        FileAsset legacyFile = helpOrderImage(10L, 101L);
+        legacyFile.setPublicUrl("https://legacy.invalid/signed");
+        when(fileAssetMapper.selectByIdAndTenant(1L, 10L)).thenReturn(legacyFile);
 
         HelpOrderDTO result = appHelpOrderService.getDetail("13800138000", order.getId());
 
         assertThat(result.getEvents()).hasSize(1);
         assertThat(result.getEvents().get(0).getEventType()).isEqualTo("DOCTOR_DECISION");
         assertThat(result.getEvents().get(0).getDecisionResult()).isEqualTo("ADOPTED");
+        assertThat(result.getEvents().get(0).getAttachments()).singleElement().satisfies(attachment ->
+                assertThat(attachment.getDownloadUrl())
+                        .isEqualTo("/app-api/help-orders/902/events/801/legacy-attachment/download"));
     }
 
     private AppPatientService.AccessContext accessContext() {
@@ -340,6 +367,7 @@ class AppHelpOrderServiceTest {
 
         Patient patient = new Patient();
         patient.setId(201L);
+        patient.setTenantId(1L);
         patient.setBoundByPharmacistId(301L);
 
         return new AppPatientService.AccessContext(account, patient, "PATIENT");

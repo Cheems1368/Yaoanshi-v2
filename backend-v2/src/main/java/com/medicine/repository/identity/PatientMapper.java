@@ -35,6 +35,9 @@ public interface PatientMapper {
             """)
     Patient selectByIdAndTenant(@Param("tenantId") Long tenantId, @Param("id") Long id);
 
+    @Select("SELECT * FROM patient WHERE tenant_id = #{tenantId} AND id = #{id} AND deleted = 0 FOR UPDATE")
+    Patient selectByIdForUpdate(@Param("tenantId") Long tenantId, @Param("id") Long id);
+
     @Select("""
             SELECT id, app_account_id, hospital_patient_id, mobile, name, gender, birth_date, age, id_card_masked,
                    primary_disease_code, primary_disease_name, drug_allergy, food_allergy, medical_history_json,

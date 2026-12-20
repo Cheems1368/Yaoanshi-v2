@@ -85,6 +85,54 @@ class AdminAuthServiceTest {
     }
 
     @Test
+    void shouldKeepOfficialClientLoginsInIndependentSessions() {
+        SystemUser user = systemUser();
+        when(professionalIdentityRepository.selectActiveSystemUserByUsername(1L, "pharmacist")).thenReturn(user);
+        when(passwordEncoder.matches("secret-123", user.getPassword())).thenReturn(true);
+        when(professionalIdentityRepository.selectRoleCodesByUserId(1L, 1001L)).thenReturn(List.of("pharmacist"));
+        when(jwtTokenService.generateProfessionalAccessToken(anyString(), anyLong(), anyLong(), anyString(), any(), eq("pharmacist"), anyString()))
+                .thenReturn("access");
+        when(jwtTokenService.generateProfessionalRefreshToken(anyString(), anyLong(), anyLong(), anyString(), any(), eq("pharmacist"), anyString()))
+                .thenReturn("refresh");
+        when(jwtTokenService.parse("refresh")).thenReturn(professionalClaims(Instant.now().plusSeconds(1200)));
+        TokenPair desktop = adminAuthService.loginSession("pharmacist", "secret-123", "pharmacist", 1L);
+        TokenPair mobile = adminAuthService.loginSession("pharmacist", "secret-123", "pharmacist", 1L);
+        assertThat(desktop.getDeviceId()).isNotBlank().isNotEqualTo(mobile.getDeviceId());
+        verify(valueOperations).set(eq("admin:session:refresh:1:1001:" + desktop.getDeviceId()), anyString(), anyLong(), any());
+        verify(valueOperations).set(eq("admin:session:refresh:1:1001:" + mobile.getDeviceId()), anyString(), anyLong(), any());
+    }
+
+    @Test
+    void shouldLogoutOnlyTheMatchingOfficialClientSession() {
+        JwtClaims claims = professionalClaims(Instant.now().plusSeconds(1200));
+        claims.setDeviceId("mobile-session");
+        when(jwtTokenService.parse("refresh-token")).thenReturn(claims);
+        when(stringRedisTemplate.execute(any(DefaultRedisScript.class), anyList(), anyString())).thenReturn(1L);
+        assertThat(adminAuthService.logoutSession("refresh-token")).isTrue();
+        verify(stringRedisTemplate).execute(any(DefaultRedisScript.class),
+                eq(List.of("admin:session:refresh:1:1001:mobile-session")), eq(hashToken("refresh-token")));
+    }
+
+    @Test
+    void shouldRotateOnlyTheCurrentDeviceSessionAndKeepItsIdentity() {
+        JwtClaims claims = professionalClaims(Instant.now().plusSeconds(1200));
+        claims.setDeviceId("mobile-session");
+        when(jwtTokenService.parse("refresh-token")).thenReturn(claims);
+        when(valueOperations.get("admin:session:refresh:1:1001:mobile-session")).thenReturn(hashToken("refresh-token"));
+        when(professionalIdentityRepository.selectActiveSystemUser(1L, 1001L)).thenReturn(systemUser());
+        when(professionalIdentityRepository.selectRoleCodesByUserId(1L, 1001L)).thenReturn(List.of("pharmacist"));
+        when(jwtTokenService.generateProfessionalAccessToken(anyString(), anyLong(), anyLong(), anyString(), any(), eq("pharmacist"), eq("mobile-session"))).thenReturn("new-access");
+        when(jwtTokenService.generateProfessionalRefreshToken(anyString(), anyLong(), anyLong(), anyString(), any(), eq("pharmacist"), eq("mobile-session"))).thenReturn("new-refresh");
+        when(jwtTokenService.parse("new-refresh")).thenReturn(professionalClaims(Instant.now().plusSeconds(1200)));
+        when(stringRedisTemplate.execute(any(DefaultRedisScript.class), anyList(), anyString(), anyString(), anyString())).thenReturn(1L);
+        TokenPair result = adminAuthService.refreshSession("refresh-token");
+        assertThat(result.getDeviceId()).isEqualTo("mobile-session");
+        assertThat(result.getAccessToken()).isEqualTo("new-access");
+        verify(stringRedisTemplate).execute(any(DefaultRedisScript.class), eq(List.of("admin:session:refresh:1:1001:mobile-session")), eq(hashToken("refresh-token")), eq(hashToken("new-refresh")), anyString());
+        verify(valueOperations, never()).get("admin:session:refresh:1:1001");
+    }
+
+    @Test
     void shouldLoginWithRequestedDoctorEffectiveRoleForDualRoleUser() {
         SystemUser user = systemUser();
         when(professionalIdentityRepository.selectActiveSystemUserByUsername(1L, "pharmacist")).thenReturn(user);

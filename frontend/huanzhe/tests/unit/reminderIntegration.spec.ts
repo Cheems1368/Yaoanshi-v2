@@ -12,7 +12,7 @@ vi.mock('@/modules/patient/services/offlineMedication', () => ({ loadMedicationT
 vi.mock('@/modules/patient/services/localMedicationReminders', () => ({
   enableAndScheduleMedicationReminders: mocks.schedule, reminderOptions: { sound: true, vibration: true }
 }))
-let service: typeof import('@/modules/patient/reminders/service')
+let service: typeof import('@/modules/patient/reminders/patientService')
 let windowListeners: ReturnType<typeof vi.spyOn>
 let documentListeners: ReturnType<typeof vi.spyOn>
 
@@ -24,7 +24,7 @@ beforeEach(async () => {
   mocks.schedule.mockResolvedValue('exact')
   windowListeners = vi.spyOn(window, 'addEventListener')
   documentListeners = vi.spyOn(document, 'addEventListener')
-  service = await import('@/modules/patient/reminders/service')
+  service = await import('@/modules/patient/reminders/patientService')
   service.reminderState.options.sound = true; service.reminderState.options.vibration = true
 })
 afterEach(() => {
@@ -65,8 +65,8 @@ test('rejects late task loads after logout and never restores medical data into 
 })
 
 
-test.each(['enable', 'sound', 'vibration'])('loads family tasks before %s settings reschedule', async (action) => {
-  mocks.native = true; mocks.accountType = 'FAMILY'
+test.each(['enable', 'sound', 'vibration'])('loads patient tasks before %s settings reschedule', async (action) => {
+  mocks.native = true
   const task = { id: 8, status: 'PENDING', scheduledAt: new Date(Date.now() + 1000).toISOString() }
   mocks.load.mockResolvedValue({ tasks: [task], offline: false })
   service.startReminders(); await vi.advanceTimersByTimeAsync(0)
@@ -74,10 +74,10 @@ test.each(['enable', 'sound', 'vibration'])('loads family tasks before %s settin
   if (action === 'enable') await service.enableReminders()
   else await service.setReminderOption(action as 'sound' | 'vibration', false)
   expect(mocks.load).toHaveBeenCalledWith(7)
-  expect(mocks.schedule).toHaveBeenCalledWith([task], 'FAMILY')
+  expect(mocks.schedule).toHaveBeenCalledWith([task], 'PATIENT')
   expect(mocks.schedule.mock.calls.every(([tasks]) => tasks.length === 1)).toBe(true)
   await vi.advanceTimersByTimeAsync(2000)
-  expect(service.reminderState.active).toEqual([])
+  expect(service.reminderState.active).toEqual([task])
 })
 
 test('removes a task checked in elsewhere before a slow refresh can show its foreground reminder', async () => {
@@ -116,20 +116,36 @@ test('drops an existing popup when binding disappears through another page', asy
 })
 
 
-test('reschedules valid offline family tasks when a setting changes', async () => {
-  mocks.native = true; mocks.accountType = 'FAMILY'
+test('reschedules valid offline patient tasks when a setting changes', async () => {
+  mocks.native = true
   const task = { id: 8, status: 'PENDING', scheduledAt: new Date(Date.now() + 1000).toISOString() }
   mocks.load.mockResolvedValue({ tasks: [task], offline: true })
   service.startReminders(); await vi.advanceTimersByTimeAsync(0)
   expect(mocks.schedule).not.toHaveBeenCalled()
   await service.setReminderOption('vibration', false)
-  expect(mocks.schedule).toHaveBeenCalledWith([task], 'FAMILY')
+  expect(mocks.schedule).toHaveBeenCalledWith([task], 'PATIENT')
 })
 
-test('keeps existing native reminders when family task loading fails', async () => {
-  mocks.native = true; mocks.accountType = 'FAMILY'
+test('keeps existing native reminders when patient task loading fails', async () => {
+  mocks.native = true
   mocks.load.mockRejectedValue(new Error('Network error'))
   await service.setReminderOption('sound', false)
+  expect(mocks.schedule).not.toHaveBeenCalled()
+})
+
+test('drops a patient popup and ignores family context after a role switch', async () => {
+  const task = { id: 7, status: 'PENDING', scheduledAt: new Date(Date.now() + 1000).toISOString() }
+  mocks.native = true
+  mocks.load.mockResolvedValue({ tasks: [task], offline: false })
+  service.startReminders(); await vi.advanceTimersByTimeAsync(1500)
+  expect(service.reminderState.active).toEqual([task])
+  mocks.load.mockClear()
+  mocks.schedule.mockClear()
+  mocks.accountType = 'FAMILY'
+  window.dispatchEvent(new Event('care-context-changed'))
+  await vi.advanceTimersByTimeAsync(0)
+  expect(service.reminderState.active).toEqual([])
+  expect(mocks.load).not.toHaveBeenCalled()
   expect(mocks.schedule).not.toHaveBeenCalled()
 })
 

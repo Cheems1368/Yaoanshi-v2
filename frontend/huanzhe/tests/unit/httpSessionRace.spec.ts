@@ -60,7 +60,9 @@ describe('patient session refresh race', () => {
 
     await expect(oldRetry).rejects.toThrow('AUTHENTICATED_ACCOUNT_CHANGED')
     await expect(login).resolves.toMatchObject({ data: { accessToken: token('patient-b') } })
-    expect(mocks.instancePost).toHaveBeenCalledWith('/app-api/auth/session/login', { mobile: '13800000000' }, undefined)
+    expect(mocks.instancePost).toHaveBeenCalledWith('/app-api/auth/session/login', { mobile: '13800000000' }, {
+      authGeneration: patientSession.getSessionGeneration() - 1, careGeneration: patientSession.getCareGeneration()
+    })
     expect(patientSession.getAccountSubject()).toBe('patient-b')
     expect(patientSession.getAccessToken()).toBe(token('patient-b'))
 

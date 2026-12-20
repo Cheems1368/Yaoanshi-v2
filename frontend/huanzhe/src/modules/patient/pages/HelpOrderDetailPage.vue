@@ -11,6 +11,10 @@
 
     <ion-content class="page-content">
       <div class="page-container">
+        <OfflineEmergencyNotice
+          v-if="order?.requiresOfflineEmergency || (!order && justSubmittedEmergency)"
+          :message="emergencyRecordDescription"
+        />
         <ion-card v-if="loading && !order" class="empty-card">
           <ion-card-content class="empty-state">
             <ion-spinner name="crescent" />
@@ -30,7 +34,7 @@
                 <ion-badge :color="statusColor(order.status)">{{ statusText(order.status) }}</ion-badge>
               </div>
 
-              <div class="summary-grid">
+              <div v-if="!order.requiresOfflineEmergency" class="summary-grid">
                 <div class="summary-item">
                   <span class="summary-label">当前处理</span>
                   <span>{{ order.currentHandlerName || handlerText(order.currentHandlerType) || '待分配' }}</span>
@@ -42,14 +46,19 @@
               </div>
 
               <div v-if="order.description" class="summary-body">{{ order.description }}</div>
-              <div v-if="order.requiresOfflineEmergency" class="summary-notice summary-notice--warning">
-                已标记线下急诊提醒，如症状明显加重请优先线下就医。
-              </div>
               <div v-if="order.rejectReason" class="summary-notice summary-notice--danger">
                 驳回原因：{{ order.rejectReason }}
               </div>
-              <div v-if="order.serviceNotice" class="summary-notice">
-                服务说明：{{ order.serviceNotice }}
+              <div v-if="!order.requiresOfflineEmergency && order.serviceNotice" class="summary-notice">
+                {{ order.serviceNotice }}
+              </div>
+              <div v-if="order.resolutionNote" class="summary-notice">处理意见：{{ order.resolutionNote }}</div>
+              <div v-if="order.pharmacistResponseDueAt || order.pharmacistFirstRespondedAt || order.doctorResponseDueAt || order.doctorFirstRespondedAt" class="summary-notice">
+                <strong>首响记录（北京时间）</strong>
+                <div v-if="order.pharmacistResponseDueAt">药师首响截止 {{ formatHelpOrderTime(order.pharmacistResponseDueAt) }}</div>
+                <div v-if="order.pharmacistFirstRespondedAt">药师首响 {{ formatHelpOrderTime(order.pharmacistFirstRespondedAt) }}</div>
+                <div v-if="order.doctorResponseDueAt">医生首响截止 {{ formatHelpOrderTime(order.doctorResponseDueAt) }}</div>
+                <div v-if="order.doctorFirstRespondedAt">医生首响 {{ formatHelpOrderTime(order.doctorFirstRespondedAt) }}</div>
               </div>
             </ion-card-content>
           </ion-card>
@@ -83,17 +92,17 @@
                     <div v-if="event.attachments?.length" class="event-attachments">
                       <template v-for="attachment in event.attachments" :key="attachment.fileAssetId">
                         <a
-                          v-if="attachment.attachmentType !== 'AUDIO'"
+                          v-if="attachment.attachmentType !== 'AUDIO' && attachmentMedia.get(attachment.downloadUrl)?.url"
                           class="event-attachment"
-                          :href="attachment.downloadUrl"
+                          :href="attachmentMedia.get(attachment.downloadUrl)?.url"
                           target="_blank"
                           rel="noreferrer"
                         >
-                          <img :src="attachment.downloadUrl" :alt="attachment.originalFilename" />
+                          <img :src="attachmentMedia.get(attachment.downloadUrl)?.url" :alt="attachment.originalFilename" />
                         </a>
-                        <div v-else class="voice-attachment">
+                        <div v-else-if="attachment.attachmentType === 'AUDIO'" class="voice-attachment">
                           <div class="voice-player-row">
-                            <audio :src="attachment.downloadUrl" controls preload="metadata" />
+                            <audio v-if="attachmentMedia.get(attachment.downloadUrl)?.url" :src="attachmentMedia.get(attachment.downloadUrl)?.url" controls preload="metadata" />
                             <span>{{ attachment.durationSeconds || 1 }}″</span>
                           </div>
                           <div v-if="attachment.voiceTranscript?.text" class="voice-transcript">
@@ -112,6 +121,7 @@
                             {{ transcribingIds.has(attachment.id) ? '转写中...' : transcriptActionText(attachment.voiceTranscript?.status) }}
                           </button>
                         </div>
+                        <span v-if="attachmentMedia.get(attachment.downloadUrl)?.failed">附件暂不可用</span>
                       </template>
                     </div>
                   </div>
@@ -159,8 +169,15 @@
 
     <ion-footer v-if="order">
       <ion-toolbar class="composer-toolbar">
-        <div v-if="isTerminalStatus" class="terminal-banner">
-          {{ order.status === 'CLOSED' ? '工单已关闭，当前仅支持查看会话记录。' : '工单已驳回，当前不可继续发送消息。' }}
+        <div v-if="isReadOnly" class="terminal-banner">
+          {{ order.requiresOfflineEmergency ? '紧急留档仅供查看。' : order.status === 'CLOSED' ? '工单已关闭，当前仅支持查看会话记录。' : '工单已驳回，当前不可继续发送消息。' }}
+          <ion-textarea
+            v-if="replyContent.trim()"
+            :value="replyContent"
+            aria-label="未发送的补充内容"
+            :rows="2"
+            readonly
+          />
         </div>
         <div v-else class="composer">
           <div class="composer-main">
@@ -228,6 +245,7 @@
 </template>
 
 <script setup lang="ts">
+import { patientSession } from '@/app/session'
 import {
   IonBackButton,
   IonBadge,
@@ -250,7 +268,7 @@ import {
   onIonViewDidLeave,
   onIonViewWillEnter
 } from '@ionic/vue'
-import { computed, ref } from 'vue'
+import { computed, onBeforeUnmount, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import {
   helpOrderService,
@@ -262,11 +280,14 @@ import {
 } from '@/modules/patient/api/mvp'
 import { cancelVoiceRecording, startVoiceRecording, stopVoiceRecording } from '@/modules/patient/composables/useVoiceRecorder'
 import { uploadHelpOrderVoice } from '@/modules/patient/composables/useHelpOrderVoiceUpload'
-import { patientSession } from '@/app/session'
-import { APP_NOTIFICATION_EVENT, createAppNotificationClient } from '@/utils/appNotifications'
+import OfflineEmergencyNotice from '@/modules/patient/components/OfflineEmergencyNotice.vue'
+import { formatHelpOrderTime } from '@/modules/patient/utils/helpOrderTime'
+import { useAttachmentMedia } from '@/modules/patient/composables/useAttachmentMedia'
+import { APP_NOTIFICATION_EVENT } from '@/utils/appNotifications'
 
 const route = useRoute()
 const order = ref<HelpOrderDTO | null>(null)
+const justSubmittedEmergency = ref(false)
 const loading = ref(false)
 const replying = ref(false)
 const replyContent = ref('')
@@ -285,14 +306,20 @@ const satisfactionComment = ref('')
 const satisfactionSubmitting = ref(false)
 
 let pollTimer: number | null = null
-let notificationClient: ReturnType<typeof createAppNotificationClient> | null = null
 let satisfactionRequestEpoch = 0
 let satisfactionContextKey = ''
+const viewActive = ref(false)
+let detailVersion = 0
 
 const orderId = computed(() => Number(route.params.id))
 const events = computed(() => order.value?.events ?? [])
-const isTerminalStatus = computed(() => ['CLOSED', 'REJECTED'].includes(order.value?.status || ''))
-const canReply = computed(() => (Boolean(replyContent.value.trim()) || selectedImages.value.length > 0) && !isTerminalStatus.value)
+const attachmentMedia = useAttachmentMedia(() => viewActive.value && order.value?.id === orderId.value
+  ? events.value.flatMap(event => event.attachments || []) : [])
+const isReadOnly = computed(() => order.value?.requiresOfflineEmergency || ['CLOSED', 'REJECTED'].includes(order.value?.status || ''))
+const canReply = computed(() => (Boolean(replyContent.value.trim()) || selectedImages.value.length > 0) && !isReadOnly.value)
+const emergencyRecordDescription = computed(() => events.value.some(event => event.eventType === 'EMERGENCY_ARCHIVED')
+  ? '药师已登记线下急救提醒并归档。'
+  : '紧急留档已提交，可查看记录。')
 
 const allowedImageTypes = new Set(['image/jpeg', 'image/png', 'image/webp'])
 const maxImageSizeBytes = 10 * 1024 * 1024
@@ -309,21 +336,23 @@ const showMessage = (message: string) => {
 }
 
 const loadDetail = async (silent = false) => {
+  const version = ++detailVersion
+  const id = orderId.value
+  const current = () => viewActive.value && version === detailVersion && orderId.value === id
   if (!silent) {
     loading.value = true
   }
   try {
-    const response = await helpOrderService.getHelpOrderDetail(orderId.value)
-    order.value = response.data ?? null
-    if (order.value?.status === 'CLOSED') void loadSatisfactionStatus()
-    connectRealtime()
+    const response = await helpOrderService.getHelpOrderDetail(id)
+    if (current()) order.value = response.data ?? null
+    if (current() && order.value?.status === 'CLOSED') void loadSatisfactionStatus()
   } catch (error: any) {
-    if (!silent) {
+    if (!silent && current()) {
       order.value = null
       showMessage(error?.message || '工单详情加载失败')
     }
   } finally {
-    if (!silent) {
+    if (!silent && current()) {
       loading.value = false
     }
   }
@@ -339,7 +368,7 @@ const sendReply = async () => {
   try {
     await sendReplyPayload()
   } catch (error: any) {
-    showMessage(error?.message || '发送失败')
+    await handleReplyError(error, '发送失败')
   } finally {
     replying.value = false
   }
@@ -410,6 +439,15 @@ const submitSatisfaction = async () => {
   }
 }
 
+const handleReplyError = async (error: any, fallback: string) => {
+  if ([40011, 40037].includes(error?.code) || error?.message === 'HELP_ORDER_STATUS_CONFLICT') {
+    showMessage('工单状态已变化，已保留输入内容')
+    await loadDetail(true)
+    return
+  }
+  showMessage(error?.message || fallback)
+}
+
 const sendReplyPayload = async (extraPayload: Record<string, unknown> = {}) => {
   const attachmentFileAssetIds = await uploadSelectedImages()
   const response = await helpOrderService.replyHelpOrder(orderId.value, {
@@ -423,7 +461,7 @@ const sendReplyPayload = async (extraPayload: Record<string, unknown> = {}) => {
 }
 
 const startVoice = async () => {
-  if (replying.value || voiceBusy.value || isTerminalStatus.value) return
+  if (replying.value || voiceBusy.value || isReadOnly.value) return
   try {
     await startVoiceRecording(() => {
       void finishVoice()
@@ -444,7 +482,7 @@ const finishVoice = async () => {
     const voiceAttachment = await uploadHelpOrderVoice(recordingResult)
     await sendReplyPayload({ voiceAttachment })
   } catch (error: any) {
-    showMessage(error?.message || '语音发送失败')
+    await handleReplyError(error, '语音发送失败')
   } finally {
     voiceBusy.value = false
     replying.value = false
@@ -559,22 +597,6 @@ const stopPolling = () => {
   }
 }
 
-const connectRealtime = () => {
-  if (notificationClient) {
-    return
-  }
-  notificationClient = createAppNotificationClient(
-    () => patientSession.getAccessToken(),
-    () => patientSession.getAccountSubject()
-  )
-  void notificationClient.connect()
-}
-
-const disconnectRealtime = () => {
-  notificationClient?.disconnect()
-  notificationClient = null
-}
-
 const handleRealtimeEvent = (event: Event) => {
   const detail = (event as CustomEvent).detail as { businessId?: number | string } | undefined
   if (!detail) {
@@ -643,7 +665,7 @@ const voiceStatusText = (status?: string | null) => {
 
 const canTranscribe = (attachment: HelpOrderAttachmentDTO) => {
   const status = attachment.voiceTranscript?.status
-  return attachment.attachmentType === 'AUDIO' && status !== 'SUCCESS' && status !== 'UNCONFIGURED'
+  return !order.value?.requiresOfflineEmergency && attachment.attachmentType === 'AUDIO' && status !== 'SUCCESS' && status !== 'UNCONFIGURED'
 }
 
 const transcriptActionText = (status?: string | null) => {
@@ -678,6 +700,7 @@ const eventTitle = (event: HelpOrderEventDTO) => {
     PHARMACIST_REPLY: '药师回复',
     ESCALATED_TO_DOCTOR: '已升级给医生',
     DOCTOR_REPLY: '医生回复',
+    EMERGENCY_ARCHIVED: '已登记线下急救提醒并归档',
     REJECTED: '工单已驳回',
     CLOSED: '工单已关闭',
     SYSTEM_NOTICE: '系统通知'
@@ -694,17 +717,25 @@ const eventActor = (event: HelpOrderEventDTO) => {
 }
 
 onIonViewWillEnter(async () => {
+  viewActive.value = true
+  justSubmittedEmergency.value = window.history.state?.emergencyHelpRecord === true
   window.addEventListener(APP_NOTIFICATION_EVENT, handleRealtimeEvent as EventListener)
   await loadDetail()
-  startPolling()
+  if (viewActive.value) startPolling()
 })
 
-onIonViewDidLeave(() => {
+const leave = () => {
+  viewActive.value = false
+  detailVersion++
+  order.value = null
+  replyContent.value = ''
   window.removeEventListener(APP_NOTIFICATION_EVENT, handleRealtimeEvent as EventListener)
   stopPolling()
-  disconnectRealtime()
+  cancelVoice()
   clearImages()
-})
+}
+onIonViewDidLeave(leave)
+onBeforeUnmount(leave)
 </script>
 
 <style scoped>

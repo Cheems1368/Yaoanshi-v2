@@ -41,8 +41,13 @@ service.interceptors.request.use(
 )
 
 service.interceptors.response.use(
-  (response) => {
-    const payload = response.data || {}
+  async (response) => {
+    if (response.config.responseType === 'blob' && response.data instanceof Blob && !response.data.type.includes('json')) {
+      return response.data
+    }
+    const payload = response.data instanceof Blob
+      ? await response.data.text().then(JSON.parse).catch(() => ({}))
+      : response.data || {}
     const code = payload.code
     const message = extractMessage(payload)
 
@@ -51,9 +56,9 @@ service.interceptors.response.use(
     }
 
     if (!response.config?.skipErrorToast) {
-      ElMessage.error(message)
+      ElMessage.error(code === 40011 ? '工单状态已变化，请查看最新状态' : message)
     }
-    return Promise.reject(new Error(message))
+    return Promise.reject(Object.assign(new Error(message), { code }))
   },
   async (error) => {
     const status = error.response?.status

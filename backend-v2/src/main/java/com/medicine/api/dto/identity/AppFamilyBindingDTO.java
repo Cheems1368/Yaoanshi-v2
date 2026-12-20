@@ -30,4 +30,29 @@ public class AppFamilyBindingDTO {
 
     public String getAuthorizedAt() { return authorizedAt; }
     public void setAuthorizedAt(String authorizedAt) { this.authorizedAt = authorizedAt; }
+
+    private Long patientId;
+    public Long getPatientId() { return patientId; }
+    public void setPatientId(Long patientId) { this.patientId = patientId; }
+
+    private String patientName;
+    public String getPatientName() { return patientName; }
+    public void setPatientName(String patientName) { this.patientName = patientName; }
+
+    private String familyDisplayName;
+    public String getFamilyDisplayName() { return familyDisplayName; }
+    public void setFamilyDisplayName(String familyDisplayName) { this.familyDisplayName = familyDisplayName; }
+
+    private String familyMobileMasked;
+    public String getFamilyMobileMasked() { return familyMobileMasked; }
+    public void setFamilyMobileMasked(String familyMobileMasked) { this.familyMobileMasked = familyMobileMasked; }
+
+    private String invitedAt;
+    public String getInvitedAt() { return invitedAt; }
+    public void setInvitedAt(String invitedAt) { this.invitedAt = invitedAt; }
+
+    private String expiresAt;
+    public String getExpiresAt() { return expiresAt; }
+    public void setExpiresAt(String expiresAt) { this.expiresAt = expiresAt; }
+
 }

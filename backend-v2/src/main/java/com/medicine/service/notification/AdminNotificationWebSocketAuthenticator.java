@@ -26,7 +26,7 @@ public class AdminNotificationWebSocketAuthenticator {
         if (!StringUtils.hasText(token)) {
             return null;
         }
-        JwtClaims claims = jwtTokenService.parse(token.trim());
+        JwtClaims claims = jwtTokenService.parseAccessToken(token.trim());
         if (claims == null || !claims.isProfessional()) {
             return null;
         }

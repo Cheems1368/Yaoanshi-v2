@@ -18,6 +18,10 @@ import com.medicine.domain.identity.AppAccount;
 import com.medicine.domain.identity.DoctorProfile;
 import com.medicine.domain.identity.Patient;
 import com.medicine.domain.identity.PharmacistProfile;
+import com.medicine.domain.medication.MedicationPlan;
+import com.medicine.repository.medication.MedicationPlanMapper;
+import com.medicine.repository.medication.MedicationPlanItemMapper;
+import com.medicine.repository.medication.SelfReportedMedicationMapper;
 import com.medicine.repository.file.FileAssetMapper;
 import com.medicine.repository.helporder.HelpOrderEventAttachmentMapper;
 import com.medicine.repository.helporder.HelpOrderEventMapper;
@@ -27,15 +31,18 @@ import com.medicine.repository.identity.DoctorProfileMapper;
 import com.medicine.repository.identity.PatientMapper;
 import com.medicine.repository.identity.PharmacistProfileMapper;
 import com.medicine.service.auth.JwtClaims;
+import com.medicine.service.app.SelfReportScreening;
 import com.medicine.service.auth.ProfessionalIdentityService;
+import com.medicine.service.helporder.HelpOrderServicePolicy;
 import com.medicine.service.helporder.HelpOrderVoiceTranscriptionService;
 import com.medicine.service.notification.NotificationDispatchService;
-import com.medicine.service.storage.S3CompatibleObjectStorage;
+import com.medicine.service.storage.AttachmentDownloadPath;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
+import com.medicine.service.app.CareOperationService;
 import org.springframework.util.StringUtils;
 
-import java.time.Duration;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.Arrays;
@@ -46,13 +53,14 @@ import java.util.Objects;
 @Service
 public class AdminHelpOrderService {
 
-    private static final Duration HELP_ORDER_DOWNLOAD_TTL = Duration.ofMinutes(15);
+    private final CareOperationService careOperations;
+
+    private static final String EMERGENCY_ARCHIVED = "EMERGENCY_ARCHIVED";
 
     private final HelpOrderMapper helpOrderMapper;
     private final HelpOrderEventMapper helpOrderEventMapper;
     private final HelpOrderEventAttachmentMapper helpOrderEventAttachmentMapper;
     private final FileAssetMapper fileAssetMapper;
-    private final S3CompatibleObjectStorage objectStorage;
     private final NotificationDispatchService notificationDispatchService;
     private final ProfessionalIdentityService professionalIdentityService;
     private final PharmacistProfileMapper pharmacistProfileMapper;
@@ -61,13 +69,17 @@ public class AdminHelpOrderService {
     private final AppAccountMapper appAccountMapper;
     private final ObjectMapper objectMapper;
     private final HelpOrderVoiceTranscriptionService voiceTranscriptionService;
+    private final MedicationPlanMapper medicationPlanMapper;
+    private final MedicationPlanItemMapper medicationPlanItemMapper;
+    private final SelfReportedMedicationMapper selfReportedMedicationMapper;
+    private final SelfReportScreening screening;
 
     public AdminHelpOrderService(
+            CareOperationService careOperations,
             HelpOrderMapper helpOrderMapper,
             HelpOrderEventMapper helpOrderEventMapper,
             HelpOrderEventAttachmentMapper helpOrderEventAttachmentMapper,
             FileAssetMapper fileAssetMapper,
-            S3CompatibleObjectStorage objectStorage,
             NotificationDispatchService notificationDispatchService,
             ProfessionalIdentityService professionalIdentityService,
             PharmacistProfileMapper pharmacistProfileMapper,
@@ -75,13 +87,17 @@ public class AdminHelpOrderService {
             PatientMapper patientMapper,
             AppAccountMapper appAccountMapper,
             ObjectMapper objectMapper,
-            HelpOrderVoiceTranscriptionService voiceTranscriptionService
+            HelpOrderVoiceTranscriptionService voiceTranscriptionService,
+            MedicationPlanMapper medicationPlanMapper,
+            MedicationPlanItemMapper medicationPlanItemMapper,
+            SelfReportedMedicationMapper selfReportedMedicationMapper,
+            SelfReportScreening screening
     ) {
+        this.careOperations = careOperations;
         this.helpOrderMapper = helpOrderMapper;
         this.helpOrderEventMapper = helpOrderEventMapper;
         this.helpOrderEventAttachmentMapper = helpOrderEventAttachmentMapper;
         this.fileAssetMapper = fileAssetMapper;
-        this.objectStorage = objectStorage;
         this.notificationDispatchService = notificationDispatchService;
         this.professionalIdentityService = professionalIdentityService;
         this.pharmacistProfileMapper = pharmacistProfileMapper;
@@ -90,6 +106,10 @@ public class AdminHelpOrderService {
         this.appAccountMapper = appAccountMapper;
         this.objectMapper = objectMapper;
         this.voiceTranscriptionService = voiceTranscriptionService;
+        this.medicationPlanMapper = medicationPlanMapper;
+        this.medicationPlanItemMapper = medicationPlanItemMapper;
+        this.selfReportedMedicationMapper = selfReportedMedicationMapper;
+        this.screening = screening;
     }
 
     public PageResult<HelpOrderDTO> list(JwtClaims claims, String status, int pageNo, int pageSize) {
@@ -107,25 +127,49 @@ public class AdminHelpOrderService {
                         offset,
                         normalizedPageSize
                 ).stream()
-                .map(order -> toDto(claims.getTenantId(), order, false))
+                .map(order -> toDto(scope, order, false))
                 .toList();
         return new PageResult<>(normalizedPageNo, normalizedPageSize, total, rows);
     }
 
     public HelpOrderDTO getDetail(JwtClaims claims, Long id) {
         ProfessionalScope scope = resolveScope(claims);
-        HelpOrder order = requireOrder(claims.getTenantId(), id);
-        assertVisible(scope, order);
-        return toDto(claims.getTenantId(), order, true);
+        return toDto(scope, requireViewAccess(scope, id), true);
     }
 
-    @Transactional
+    public HelpOrder requireViewAccess(JwtClaims claims, Long id) {
+        return requireViewAccess(resolveScope(claims), id);
+    }
+
+    private HelpOrder requireViewAccess(ProfessionalScope scope, Long id) {
+        HelpOrder order = requireOrder(scope.tenantId(), id);
+        assertVisible(scope, order);
+        return order;
+    }
+
+    public boolean canView(JwtClaims claims, Long id) {
+        try {
+            requireViewAccess(claims, id);
+            return true;
+        } catch (BusinessException ex) {
+            return false;
+        }
+    }
+
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public HelpOrderDTO claim(JwtClaims claims, Long id) {
         PharmacistProfile pharmacist = professionalIdentityService.getOrCreatePharmacistProfile(claims);
+        helpOrderMapper.lockOrder(claims.getTenantId(), id);
         HelpOrder order = requireOrder(claims.getTenantId(), id);
         ensurePharmacistCanHandle(pharmacist.getId(), order);
+        HelpOrderServicePolicy.requireOrdinaryWorkflow(order);
         if (!"SUBMITTED".equals(order.getStatus()) && !"PHARMACIST_IN_PROGRESS".equals(order.getStatus())) {
             throw new BusinessException(ErrorCode.HELP_ORDER_STATUS_CONFLICT.getCode(), ErrorCode.HELP_ORDER_STATUS_CONFLICT.getMessage());
+        }
+        if ("PHARMACIST_IN_PROGRESS".equals(order.getStatus())
+                && "PHARMACIST".equals(order.getCurrentHandlerType())
+                && pharmacist.getId().equals(order.getCurrentHandlerId())) {
+            return getDetail(claims, id);
         }
 
         LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
@@ -135,9 +179,6 @@ public class AdminHelpOrderService {
         order.setCurrentHandlerId(pharmacist.getId());
         if (order.getResponsiblePharmacistId() == null) {
             order.setResponsiblePharmacistId(pharmacist.getId());
-        }
-        if (order.getFirstRespondedAt() == null) {
-            order.setFirstRespondedAt(now);
         }
         order.setUpdater("admin-help-order");
         order.setUpdateTime(now);
@@ -155,15 +196,17 @@ public class AdminHelpOrderService {
         return getDetail(claims, id);
     }
 
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public HelpOrderDTO reply(JwtClaims claims, Long id, HelpOrderReplyRequest request) {
         ProfessionalScope scope = resolveScope(claims);
+        helpOrderMapper.lockOrder(claims.getTenantId(), id);
         HelpOrder order = requireOrder(claims.getTenantId(), id);
         LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
         String fromStatus = order.getStatus();
 
         if ("PHARMACIST".equals(scope.operatorType())) {
             ensurePharmacistCanHandle(scope.operatorId(), order);
+            HelpOrderServicePolicy.requireOrdinaryWorkflow(order);
             if (!"SUBMITTED".equals(order.getStatus()) && !"PHARMACIST_IN_PROGRESS".equals(order.getStatus())) {
                 throw new BusinessException(ErrorCode.HELP_ORDER_STATUS_CONFLICT.getCode(), ErrorCode.HELP_ORDER_STATUS_CONFLICT.getMessage());
             }
@@ -175,9 +218,11 @@ public class AdminHelpOrderService {
             }
         } else {
             ensureDoctorCanHandle(scope.operatorId(), order);
+            HelpOrderServicePolicy.requireOrdinaryWorkflow(order);
             if (!"WAITING_DOCTOR".equals(order.getStatus()) && !"DOCTOR_IN_PROGRESS".equals(order.getStatus())) {
                 throw new BusinessException(ErrorCode.HELP_ORDER_STATUS_CONFLICT.getCode(), ErrorCode.HELP_ORDER_STATUS_CONFLICT.getMessage());
             }
+            assertVisible(scope, order);
             order.setStatus("DOCTOR_IN_PROGRESS");
             order.setCurrentHandlerType("DOCTOR");
             order.setCurrentHandlerId(scope.operatorId());
@@ -185,9 +230,7 @@ public class AdminHelpOrderService {
                 order.setAssignedDoctorId(scope.operatorId());
             }
         }
-        if (order.getFirstRespondedAt() == null) {
-            order.setFirstRespondedAt(now);
-        }
+        HelpOrderServicePolicy.recordResponse(order, scope.operatorType(), now);
         order.setUpdater("admin-help-order");
         order.setUpdateTime(now);
         helpOrderMapper.updateState(order);
@@ -214,14 +257,21 @@ public class AdminHelpOrderService {
         return getDetail(claims, id);
     }
 
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public HelpOrderDTO escalate(JwtClaims claims, Long id, HelpOrderEscalateRequest request) {
         PharmacistProfile pharmacist = professionalIdentityService.getOrCreatePharmacistProfile(claims);
+        helpOrderMapper.lockOrder(claims.getTenantId(), id);
         HelpOrder order = requireOrder(claims.getTenantId(), id);
         ensurePharmacistCanHandle(pharmacist.getId(), order);
-        if ("NEW_MEDICATION_REVIEW".equals(order.getCategory())
-                || (!"SUBMITTED".equals(order.getStatus()) && !"PHARMACIST_IN_PROGRESS".equals(order.getStatus()))) {
+        HelpOrderServicePolicy.requireOrdinaryWorkflow(order);
+        if ("NEW_MEDICATION_REVIEW".equals(order.getCategory())) {
             throw new BusinessException(ErrorCode.HELP_ORDER_STATUS_CONFLICT.getCode(), ErrorCode.HELP_ORDER_STATUS_CONFLICT.getMessage());
+        }
+        if (!"SUBMITTED".equals(order.getStatus()) && !"PHARMACIST_IN_PROGRESS".equals(order.getStatus())) {
+            throw new BusinessException(ErrorCode.HELP_ORDER_STATUS_CONFLICT.getCode(), ErrorCode.HELP_ORDER_STATUS_CONFLICT.getMessage());
+        }
+        if (request.getDoctorId() != null && doctorProfileMapper.selectById(claims.getTenantId(), request.getDoctorId()) == null) {
+            throw new BusinessException(400, "指定医生不可用");
         }
 
         LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
@@ -233,9 +283,8 @@ public class AdminHelpOrderService {
         if (order.getResponsiblePharmacistId() == null) {
             order.setResponsiblePharmacistId(pharmacist.getId());
         }
-        if (order.getFirstRespondedAt() == null) {
-            order.setFirstRespondedAt(now);
-        }
+        HelpOrderServicePolicy.recordResponse(order, "PHARMACIST", now);
+        HelpOrderServicePolicy.startDoctorWindow(order, now);
         order.setUpdater("admin-help-order");
         order.setUpdateTime(now);
         helpOrderMapper.updateState(order);
@@ -252,11 +301,17 @@ public class AdminHelpOrderService {
         return getDetail(claims, id);
     }
 
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public HelpOrderDTO reject(JwtClaims claims, Long id, HelpOrderRejectRequest request) {
         ProfessionalScope scope = resolveScope(claims);
+        helpOrderMapper.lockOrder(claims.getTenantId(), id);
         HelpOrder order = requireOrder(claims.getTenantId(), id);
+        HelpOrderServicePolicy.requireOrdinaryWorkflow(order);
         ensureCurrentHandler(scope, order);
+        if ("NEW_MEDICATION_REVIEW".equals(order.getCategory()) && !"COMPLETED".equals(order.getScreeningStatus())
+                && selfReportedMedicationMapper.countActiveByWorkOrderId(claims.getTenantId(), id) > 0) {
+            throw new BusinessException(409, "DDI_RECHECK_REQUIRED");
+        }
         if ("CLOSED".equals(order.getStatus()) || "REJECTED".equals(order.getStatus())) {
             throw new BusinessException(ErrorCode.HELP_ORDER_STATUS_CONFLICT.getCode(), ErrorCode.HELP_ORDER_STATUS_CONFLICT.getMessage());
         }
@@ -265,6 +320,7 @@ public class AdminHelpOrderService {
         String fromStatus = order.getStatus();
         order.setStatus("REJECTED");
         order.setRejectReason(requireText(request.getReason()));
+        HelpOrderServicePolicy.recordResponse(order, scope.operatorType(), now);
         order.setUpdater("admin-help-order");
         order.setUpdateTime(now);
         helpOrderMapper.updateState(order);
@@ -281,11 +337,17 @@ public class AdminHelpOrderService {
         return getDetail(claims, id);
     }
 
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public HelpOrderDTO close(JwtClaims claims, Long id, HelpOrderCloseRequest request) {
         ProfessionalScope scope = resolveScope(claims);
+        helpOrderMapper.lockOrder(claims.getTenantId(), id);
         HelpOrder order = requireOrder(claims.getTenantId(), id);
+        HelpOrderServicePolicy.requireOrdinaryWorkflow(order);
         ensureCurrentHandler(scope, order);
+        if ("NEW_MEDICATION_REVIEW".equals(order.getCategory()) && !"COMPLETED".equals(order.getScreeningStatus())
+                && selfReportedMedicationMapper.countActiveByWorkOrderId(claims.getTenantId(), id) > 0) {
+            throw new BusinessException(409, "DDI_RECHECK_REQUIRED");
+        }
         if ("CLOSED".equals(order.getStatus()) || "REJECTED".equals(order.getStatus())) {
             throw new BusinessException(ErrorCode.HELP_ORDER_STATUS_CONFLICT.getCode(), ErrorCode.HELP_ORDER_STATUS_CONFLICT.getMessage());
         }
@@ -294,7 +356,10 @@ public class AdminHelpOrderService {
         String fromStatus = order.getStatus();
         order.setStatus("CLOSED");
         order.setClosedAt(now);
-        order.setServiceNotice(blankToNull(request.getNote()));
+        order.setResolutionNote(blankToNull(request.getNote()));
+        if (order.getResolutionNote() != null) {
+            HelpOrderServicePolicy.recordResponse(order, scope.operatorType(), now);
+        }
         order.setUpdater("admin-help-order");
         order.setUpdateTime(now);
         helpOrderMapper.updateState(order);
@@ -311,18 +376,61 @@ public class AdminHelpOrderService {
         return getDetail(claims, id);
     }
 
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public HelpOrderDTO archiveEmergency(JwtClaims claims, Long id) {
+        ProfessionalScope scope = resolveScope(claims);
+        if (!"PHARMACIST".equals(scope.operatorType())) {
+            throw new BusinessException(ErrorCode.PROFESSIONAL_ROLE_MISMATCH.getCode(), ErrorCode.PROFESSIONAL_ROLE_MISMATCH.getMessage());
+        }
+        helpOrderMapper.lockOrder(claims.getTenantId(), id);
+        HelpOrder order = requireOrder(claims.getTenantId(), id);
+        assertVisible(scope, order);
+        if (!order.isOfflineEmergency()) {
+            throw new BusinessException(ErrorCode.HELP_ORDER_STATUS_CONFLICT.getCode(), ErrorCode.HELP_ORDER_STATUS_CONFLICT.getMessage());
+        }
+        if (!canArchiveAs(scope, order)) {
+            throw new BusinessException(ErrorCode.HELP_ORDER_PERMISSION_DENIED.getCode(), ErrorCode.HELP_ORDER_PERMISSION_DENIED.getMessage());
+        }
+        if (order.isTerminal()) {
+            HelpOrderDTO result = toDto(scope, order, true);
+            if (result.getEvents().stream().anyMatch(event -> EMERGENCY_ARCHIVED.equals(event.getEventType()))) {
+                return result;
+            }
+            throw new BusinessException(ErrorCode.HELP_ORDER_STATUS_CONFLICT.getCode(), ErrorCode.HELP_ORDER_STATUS_CONFLICT.getMessage());
+        }
+
+        LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
+        String fromStatus = order.getStatus();
+        order.setStatus("CLOSED");
+        order.setClosedAt(now);
+        order.setResponsiblePharmacistId(scope.operatorId());
+        order.setCurrentHandlerType(null);
+        order.setCurrentHandlerId(null);
+        order.setUpdater("admin-help-order");
+        order.setUpdateTime(now);
+        helpOrderMapper.updateState(order);
+        appendEvent(claims.getTenantId(), order.getId(), EMERGENCY_ARCHIVED, fromStatus, "CLOSED",
+                scope.operatorType(), scope.operatorId(), HelpOrderServicePolicy.EMERGENCY_GUIDANCE, now);
+        createNotification(claims.getTenantId(), "PATIENT", order.getPatientId(), "HELP_ORDER_EMERGENCY_ARCHIVED",
+                order.getId(), Map.of("status", "CLOSED", "message", HelpOrderServicePolicy.EMERGENCY_GUIDANCE), now);
+        return toDto(scope, order, true);
+    }
+
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public HelpOrderDTO doctorDecision(JwtClaims claims, Long id, HelpOrderDoctorDecisionRequest request) {
         ProfessionalScope scope = resolveScope(claims);
         if (!"DOCTOR".equals(scope.operatorType())) {
             throw new BusinessException(ErrorCode.PROFESSIONAL_ROLE_MISMATCH.getCode(), ErrorCode.PROFESSIONAL_ROLE_MISMATCH.getMessage());
         }
 
+        helpOrderMapper.lockOrder(claims.getTenantId(), id);
         HelpOrder order = requireOrder(claims.getTenantId(), id);
         ensureDoctorCanHandle(scope.operatorId(), order);
+        HelpOrderServicePolicy.requireOrdinaryWorkflow(order);
         if (!"WAITING_DOCTOR".equals(order.getStatus()) && !"DOCTOR_IN_PROGRESS".equals(order.getStatus())) {
             throw new BusinessException(ErrorCode.HELP_ORDER_STATUS_CONFLICT.getCode(), ErrorCode.HELP_ORDER_STATUS_CONFLICT.getMessage());
         }
+        assertVisible(scope, order);
 
         String decisionResult = normalizeDecisionResult(request.getDecisionResult());
         String content = requireText(request.getContent());
@@ -334,11 +442,9 @@ public class AdminHelpOrderService {
         if (order.getAssignedDoctorId() == null) {
             order.setAssignedDoctorId(scope.operatorId());
         }
-        if (order.getFirstRespondedAt() == null) {
-            order.setFirstRespondedAt(now);
-        }
+        HelpOrderServicePolicy.recordResponse(order, scope.operatorType(), now);
         order.setClosedAt(now);
-        order.setServiceNotice(content);
+        order.setResolutionNote(content);
         order.setUpdater("admin-help-order");
         order.setUpdateTime(now);
         helpOrderMapper.updateState(order);
@@ -396,64 +502,50 @@ public class AdminHelpOrderService {
     }
 
     private void assertVisible(ProfessionalScope scope, HelpOrder order) {
-        if ("PHARMACIST".equals(scope.operatorType())) {
-            if ("SUBMITTED".equals(order.getStatus())) {
-                return;
-            }
-            if ("PHARMACIST".equals(order.getCurrentHandlerType()) && scope.operatorId().equals(order.getCurrentHandlerId())) {
-                return;
-            }
-            if (scope.operatorId().equals(order.getResponsiblePharmacistId())) {
-                return;
-            }
-            if (order.getResponsiblePharmacistId() == null && order.getCurrentHandlerId() == null) {
-                return;
-            }
-        } else if ("DOCTOR".equals(scope.operatorType())) {
-            if (scope.operatorId().equals(order.getAssignedDoctorId())) {
-                return;
-            }
-            if (order.getAssignedDoctorId() == null && ("WAITING_DOCTOR".equals(order.getStatus()) || "DOCTOR_IN_PROGRESS".equals(order.getStatus()))) {
-                return;
-            }
+        boolean allowed = switch (scope.operatorType()) {
+            case "PHARMACIST" -> HelpOrderServicePolicy.canViewAsPharmacist(order, scope.operatorId());
+            case "DOCTOR" -> HelpOrderServicePolicy.canViewAsDoctor(order, scope.operatorId());
+            default -> false;
+        };
+        if (!allowed) {
+            throw new BusinessException(ErrorCode.HELP_ORDER_PERMISSION_DENIED.getCode(), ErrorCode.HELP_ORDER_PERMISSION_DENIED.getMessage());
         }
-        throw new BusinessException(ErrorCode.HELP_ORDER_PERMISSION_DENIED.getCode(), ErrorCode.HELP_ORDER_PERMISSION_DENIED.getMessage());
     }
 
     private void ensurePharmacistCanHandle(Long pharmacistId, HelpOrder order) {
-        if ("SUBMITTED".equals(order.getStatus())) {
-            return;
-        }
-        if ("PHARMACIST".equals(order.getCurrentHandlerType()) && pharmacistId.equals(order.getCurrentHandlerId())) {
-            return;
-        }
-        if (pharmacistId.equals(order.getResponsiblePharmacistId())) {
-            return;
-        }
-        if (order.getResponsiblePharmacistId() == null && order.getCurrentHandlerId() == null) {
-            return;
-        }
-        throw new BusinessException(ErrorCode.HELP_ORDER_PERMISSION_DENIED.getCode(), ErrorCode.HELP_ORDER_PERMISSION_DENIED.getMessage());
+        assertVisible(new ProfessionalScope(order.getTenantId(), "PHARMACIST", pharmacistId), order);
     }
 
     private void ensureDoctorCanHandle(Long doctorId, HelpOrder order) {
-        if (order.getAssignedDoctorId() == null || doctorId.equals(order.getAssignedDoctorId())) {
-            return;
+        if (order.getAssignedDoctorId() != null && !doctorId.equals(order.getAssignedDoctorId())
+                || order.getAssignedDoctorId() == null && "DOCTOR".equals(order.getCurrentHandlerType())
+                && order.getCurrentHandlerId() != null && !doctorId.equals(order.getCurrentHandlerId())) {
+            throw new BusinessException(ErrorCode.HELP_ORDER_PERMISSION_DENIED.getCode(), ErrorCode.HELP_ORDER_PERMISSION_DENIED.getMessage());
         }
-        if ("DOCTOR".equals(order.getCurrentHandlerType()) && doctorId.equals(order.getCurrentHandlerId())) {
-            return;
-        }
-        throw new BusinessException(ErrorCode.HELP_ORDER_PERMISSION_DENIED.getCode(), ErrorCode.HELP_ORDER_PERMISSION_DENIED.getMessage());
     }
 
     private void ensureCurrentHandler(ProfessionalScope scope, HelpOrder order) {
+        assertVisible(scope, order);
         if (!scope.operatorType().equals(order.getCurrentHandlerType()) || !scope.operatorId().equals(order.getCurrentHandlerId())) {
             throw new BusinessException(ErrorCode.HELP_ORDER_PERMISSION_DENIED.getCode(), ErrorCode.HELP_ORDER_PERMISSION_DENIED.getMessage());
         }
     }
 
-    private HelpOrderDTO toDto(Long tenantId, HelpOrder order, boolean includeEvents) {
+    private boolean canArchiveAs(ProfessionalScope scope, HelpOrder order) {
+        if (!"PHARMACIST".equals(scope.operatorType())) {
+            return false;
+        }
+        if (order.getResponsiblePharmacistId() != null) {
+            return scope.operatorId().equals(order.getResponsiblePharmacistId());
+        }
+        return order.getCurrentHandlerId() == null
+                || "PHARMACIST".equals(order.getCurrentHandlerType()) && scope.operatorId().equals(order.getCurrentHandlerId());
+    }
+
+    private HelpOrderDTO toDto(ProfessionalScope scope, HelpOrder order, boolean includeEvents) {
+        Long tenantId = scope.tenantId();
         HelpOrderDTO dto = new HelpOrderDTO();
+        dto.setCareOperator(careOperations.latest("HELP_ORDER", order.getId()));
         dto.setId(order.getId());
         dto.setOrderNo(order.getOrderNo());
         dto.setPatientId(order.getPatientId());
@@ -465,6 +557,9 @@ public class AdminHelpOrderService {
         dto.setDescription(order.getDescription());
         dto.setStatus(order.getStatus());
         dto.setPriority(order.getPriority());
+        dto.setScreeningStatus(order.getScreeningStatus());
+        dto.setScreeningRiskLevel(order.getScreeningRiskLevel());
+        dto.setScreeningCheckedAt(order.getScreeningCheckedAt());
         dto.setRequiresOfflineEmergency(Boolean.TRUE.equals(order.getRequiresOfflineEmergency()));
         dto.setCurrentHandlerType(order.getCurrentHandlerType());
         dto.setCurrentHandlerId(order.getCurrentHandlerId());
@@ -472,13 +567,18 @@ public class AdminHelpOrderService {
         dto.setResponsiblePharmacistId(order.getResponsiblePharmacistId());
         dto.setAssignedDoctorId(order.getAssignedDoctorId());
         dto.setAssignedDoctorName(resolveOperatorName(tenantId, "DOCTOR", order.getAssignedDoctorId()));
-        dto.setFirstRespondedAt(formatDateTime(order.getFirstRespondedAt()));
         dto.setClosedAt(formatDateTime(order.getClosedAt()));
         dto.setRejectReason(order.getRejectReason());
-        dto.setServiceNotice(order.getServiceNotice());
+        HelpOrderServicePolicy.applyTiming(dto, order);
+        dto.setCanArchiveEmergency(order.isOfflineEmergency() && !order.isTerminal() && canArchiveAs(scope, order));
         dto.setCreatedAt(formatDateTime(order.getCreateTime()));
         if (includeEvents) {
             dto.setPatientContext(buildPatientContext(tenantId, order.getPatientId(), order.getPatientName()));
+            if ("NEW_MEDICATION_REVIEW".equals(order.getCategory())) {
+                HelpOrderDTO.PatientContextDTO context = dto.getPatientContext();
+                context.setMedicationRiskCards(screening.cards(order));
+                context.setMedicationRiskCheckedAt(formatDateTime(order.getScreeningCheckedAt()));
+            }
         }
         if (includeEvents) {
             dto.setEvents(helpOrderEventMapper.selectByHelpOrderId(tenantId, order.getId()).stream().map(event -> toEventDto(tenantId, event)).toList());
@@ -495,6 +595,11 @@ public class AdminHelpOrderService {
         dto.setOperatorType(event.getOperatorType());
         dto.setOperatorId(event.getOperatorId());
         dto.setOperatorName(resolveOperatorName(tenantId, event.getOperatorType(), event.getOperatorId()));
+        var snapshot = careOperations.latest("HELP_EVENT", event.getId());
+        if (snapshot != null && "FAMILY".equals(snapshot.getOperatorType())) {
+            dto.setOperatorName("亲情号 · " + (snapshot.getName() == null ? "家属" : snapshot.getName())
+                    + (snapshot.getRelationship() == null ? "" : "（" + snapshot.getRelationship() + "）"));
+        }
         dto.setContent(event.getContent());
         dto.setAttachmentFileAssetId(event.getAttachmentFileAssetId());
         dto.setAttachments(loadAttachmentDtos(tenantId, event));
@@ -516,6 +621,18 @@ public class AdminHelpOrderService {
         dto.setPrimaryDiseaseName(patient.getPrimaryDiseaseName());
         dto.setDrugAllergy(patient.getDrugAllergy());
         dto.setFoodAllergy(patient.getFoodAllergy());
+        MedicationPlan plan = medicationPlanMapper.selectActiveByPatientId(tenantId, patientId);
+        if (plan != null) {
+            dto.setActivePlanItems(medicationPlanItemMapper.selectByPlanId(tenantId, plan.getId()).stream()
+                    .map(item -> new HelpOrderDTO.MedicationContextDTO(item.getId(), item.getDrugName(), item.getDosage(),
+                            item.getFrequencyCode(), item.getInstructions(), "ACTIVE"))
+                    .toList());
+        }
+        dto.setSelfReportedMedications(selfReportedMedicationMapper.selectByPatientId(tenantId, patientId).stream()
+                .filter(item -> "ACTIVE".equals(item.getStatus()) || "PENDING".equals(item.getStatus()))
+                .map(item -> new HelpOrderDTO.MedicationContextDTO(item.getId(), item.getDrugName(), item.getDosage(),
+                        null, item.getNotes(), item.getStatus()))
+                .toList());
         Map<String, Object> history = parseJsonToMap(patient.getMedicalHistoryJson());
         Object layer2 = history.get("layer2");
         if (layer2 instanceof Map<?, ?> layer2Map) {
@@ -542,11 +659,11 @@ public class AdminHelpOrderService {
             dto.setOriginalFilename(legacyFile.getOriginalFilename());
             dto.setMimeType(legacyFile.getMimeType());
             dto.setSizeBytes(legacyFile.getSizeBytes());
-            dto.setDownloadUrl(objectStorage.createPresignedDownloadUrl(legacyFile.getObjectKey(), HELP_ORDER_DOWNLOAD_TTL));
+            dto.setDownloadUrl(AttachmentDownloadPath.helpOrder(null, event.getHelpOrderId(), event.getId(), null));
             return List.of(dto);
         }
         attachments.forEach(attachment -> attachment.setDownloadUrl(
-                objectStorage.createPresignedDownloadUrl(attachment.getDownloadUrl(), HELP_ORDER_DOWNLOAD_TTL)
+                AttachmentDownloadPath.helpOrder(null, event.getHelpOrderId(), event.getId(), attachment.getId())
         ));
         attachments.forEach(attachment -> voiceTranscriptionService.attachTranscript(tenantId, attachment));
         return attachments;

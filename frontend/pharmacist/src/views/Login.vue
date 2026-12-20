@@ -48,12 +48,14 @@
 
 <script setup>
 import { reactive, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
+import { isNative } from '@/utils/native'
 import { ElMessage } from 'element-plus'
 import { FirstAidKit, Lock, User } from '@element-plus/icons-vue'
 import { useUserStore } from '@/store/user'
 
 const router = useRouter()
+const route = useRoute()
 const userStore = useUserStore()
 const loginFormRef = ref()
 const loading = ref(false)
@@ -86,7 +88,8 @@ const handleLogin = async () => {
     })
 
     if (success) {
-      await router.push('/dashboard')
+      const redirect = String(route.query.redirect || '')
+      await router.push(redirect.startsWith('/mobile/workorders') ? redirect : isNative ? '/mobile/workorders' : '/dashboard')
     }
   } catch (error) {
     console.error('登录失败:', error)

@@ -132,6 +132,7 @@ $uploaded = Invoke-JsonRequest -Method Post -Url "$BaseUrl/app-api/prescriptions
 }
 
 $firstConfirm = Invoke-JsonRequestAllowFailure -Method Post -Url "$BaseUrl/admin-api/prescriptions/$($uploaded.data.id)/confirm" -Headers $pharmacistHeaders -Body @{
+    originalItemCount = 2
     items = @(
         @{
             drugName = "Aspirin"
@@ -139,6 +140,7 @@ $firstConfirm = Invoke-JsonRequestAllowFailure -Method Post -Url "$BaseUrl/admin
             frequency = "QD"
             route = "PO"
             durationDays = 7
+            reviewed = $true
         },
         @{
             drugName = "Warfarin"
@@ -146,6 +148,7 @@ $firstConfirm = Invoke-JsonRequestAllowFailure -Method Post -Url "$BaseUrl/admin
             frequency = "QD"
             route = "PO"
             durationDays = 7
+            reviewed = $true
         }
     )
 }
@@ -158,6 +161,7 @@ $screeningConfirm = Invoke-JsonRequest -Method Post -Url "$BaseUrl/admin-api/ddi
 }
 
 $finalConfirm = Invoke-JsonRequest -Method Post -Url "$BaseUrl/admin-api/prescriptions/$($uploaded.data.id)/confirm" -Headers $pharmacistHeaders -Body @{
+    originalItemCount = 2
     items = @(
         @{
             drugName = "Aspirin"
@@ -165,6 +169,7 @@ $finalConfirm = Invoke-JsonRequest -Method Post -Url "$BaseUrl/admin-api/prescri
             frequency = "QD"
             route = "PO"
             durationDays = 7
+            reviewed = $true
         },
         @{
             drugName = "Warfarin"
@@ -172,6 +177,7 @@ $finalConfirm = Invoke-JsonRequest -Method Post -Url "$BaseUrl/admin-api/prescri
             frequency = "QD"
             route = "PO"
             durationDays = 7
+            reviewed = $true
         }
     )
 }

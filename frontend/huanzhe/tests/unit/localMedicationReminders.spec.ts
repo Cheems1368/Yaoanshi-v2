@@ -5,9 +5,11 @@ const mocks = vi.hoisted(() => ({
   checkExactNotificationSetting: vi.fn(), changeExactNotificationSetting: vi.fn(), createChannel: vi.fn(),
   getDeliveredNotifications: vi.fn(), removeDeliveredNotifications: vi.fn()
 }))
+const patientCareBridge = vi.hoisted(() => ({ available: false }))
 
 vi.mock('@capacitor/core', () => ({ Capacitor: { isNativePlatform: () => true, getPlatform: () => 'android' } }))
 vi.mock('@capacitor/local-notifications', () => ({ LocalNotifications: mocks }))
+vi.mock('@/utils/patientNative', () => ({ usesNativePatientSession: () => patientCareBridge.available }))
 
 import {
   cancelAllMedicationReminders,
@@ -18,6 +20,7 @@ import {
 
 describe('local medication reminder lifecycle', () => {
   beforeEach(() => {
+    patientCareBridge.available = false
     Object.values(mocks).forEach((mock) => mock.mockReset())
     mocks.checkPermissions.mockResolvedValue({ display: 'granted' })
     mocks.cancel.mockResolvedValue(undefined)
@@ -29,6 +32,18 @@ describe('local medication reminder lifecycle', () => {
     mocks.getPending.mockResolvedValue({ notifications: [] })
     mocks.getDeliveredNotifications.mockResolvedValue({ notifications: [] })
     mocks.removeDeliveredNotifications.mockResolvedValue(undefined)
+  })
+
+  test('leaves Android family scheduling to PatientCare when the bridge is available', async () => {
+    patientCareBridge.available = true
+    await enableAndScheduleMedicationReminders([{
+      id: 7,
+      status: 'PENDING',
+      scheduledAt: new Date(Date.now() + 60_000).toISOString()
+    } as any], 'FAMILY')
+    expect(mocks.getPending).not.toHaveBeenCalled()
+    expect(mocks.cancel).not.toHaveBeenCalled()
+    expect(mocks.schedule).not.toHaveBeenCalled()
   })
 
   test('cancels a previously scheduled reminder after the task is completed', async () => {

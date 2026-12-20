@@ -16,12 +16,14 @@ function resolveWebSocketUrl() {
 
 export function createAppNotificationClient(
   getToken?: () => string | null,
-  getAccountSubject?: () => string | null
+  getAccountSubject?: () => string | null,
+  onConnected?: () => void
 ) {
   const accountSubject = getAccountSubject?.() ?? null
   let socket: WebSocket | null = null
   let reconnectTimer: number | null = null
   let manualClose = false
+  let version = 0
   let connecting = false
   let pollingTimer: number | null = null
   let lastSeenId = accountSubject ? latestCursorByAccount.get(accountSubject) : undefined
@@ -108,6 +110,8 @@ export function createAppNotificationClient(
   }
 
   const disconnect = () => {
+    version++
+    connecting = false
     manualClose = true
     stopPolling()
     if (reconnectTimer !== null) {
@@ -134,24 +138,28 @@ export function createAppNotificationClient(
     }
 
     manualClose = false
+    const currentVersion = ++version
     connecting = true
 
     try {
       const response = await appNotificationService.createSocketTicket()
+      if (currentVersion !== version) return
       const ticket = response.data?.ticket
       if (!ticket) {
         throw new Error('Missing app notification socket ticket')
       }
       socket = new WebSocket(`${resolveWebSocketUrl()}?ticket=${encodeURIComponent(ticket)}`)
     } catch (error) {
+      if (currentVersion !== version) return
       startPolling()
       scheduleReconnect()
       return
     } finally {
-      connecting = false
+      if (currentVersion === version) connecting = false
     }
 
     socket.onmessage = (event) => {
+      if (currentVersion !== version) return
       try {
         const payload = JSON.parse(event.data)
         if (typeof payload?.id === 'number') {
@@ -166,6 +174,8 @@ export function createAppNotificationClient(
     }
 
     socket.onopen = () => {
+      if (currentVersion !== version) return
+      onConnected?.()
       void pollLogs().then((caughtUp) => {
         backfillComplete = caughtUp
         if (caughtUp && socket?.readyState === WebSocket.OPEN) stopPolling()
@@ -173,12 +183,14 @@ export function createAppNotificationClient(
     }
 
     socket.onerror = () => {
+      if (currentVersion !== version) return
       if (socket && socket.readyState === WebSocket.OPEN) {
         socket.close()
       }
     }
 
     socket.onclose = () => {
+      if (currentVersion !== version) return
       socket = null
       startPolling()
       scheduleReconnect()

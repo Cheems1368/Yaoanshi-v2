@@ -95,6 +95,8 @@ class AdminPatientServiceTest {
     private ProfessionalIdentityService professionalIdentityService;
 
     @Mock
+    private AdminMedicationAdherenceService doseAdherence;
+    @Mock
     private AdherenceService adherenceService;
 
     @Spy
@@ -105,6 +107,8 @@ class AdminPatientServiceTest {
 
     @BeforeEach
     void stubAdherence() {
+        lenient().when(doseAdherence.summarizePatient(eq(1L), any(Long.class)))
+                .thenAnswer(call -> new com.medicine.api.dto.identity.PatientAdherenceSummaryDTO());
         AdherenceService.Summary empty7 = new AdherenceService.Summary(LocalDate.parse("2026-03-01"), LocalDate.parse("2026-03-07"),
                 LocalDateTime.of(2026, 3, 7, 12, 0), 0, 0, 0, 0, 0);
         AdherenceService.Summary empty30 = new AdherenceService.Summary(LocalDate.parse("2026-02-07"), LocalDate.parse("2026-03-07"),

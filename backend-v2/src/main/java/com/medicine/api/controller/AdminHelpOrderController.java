@@ -110,6 +110,11 @@ public class AdminHelpOrderController {
         return CommonResult.ok(adminHelpOrderService.doctorDecision((JwtClaims) authentication.getDetails(), id, request));
     }
 
+    @PostMapping("/{id}/emergency-archive")
+    public CommonResult<HelpOrderDTO> archiveEmergency(@PathVariable("id") Long id, Authentication authentication) {
+        return CommonResult.ok(adminHelpOrderService.archiveEmergency((JwtClaims) authentication.getDetails(), id));
+    }
+
     @PostMapping("/{id}/attachments/{attachmentId}/transcribe")
     public CommonResult<HelpOrderVoiceTranscriptDTO> transcribe(
             @PathVariable("id") Long id,
@@ -117,6 +122,11 @@ public class AdminHelpOrderController {
             Authentication authentication
     ) {
         return CommonResult.ok(voiceTranscriptionService.transcribeForAdmin((JwtClaims) authentication.getDetails(), id, attachmentId));
+    }
+
+    @PostMapping("/{id}/self-reported-medications/rescreen")
+    public CommonResult<String> rescreen(@PathVariable("id") Long id, Authentication authentication) {
+        return CommonResult.ok(adminSelfReportedMedicationService.rescreen((JwtClaims) authentication.getDetails(), id));
     }
 
     @GetMapping("/{id}/self-reported-medications")

@@ -7,8 +7,6 @@ import org.springframework.web.socket.WebSocketSession;
 import org.springframework.web.socket.handler.TextWebSocketHandler;
 import org.springframework.web.util.UriComponentsBuilder;
 
-import java.util.Objects;
-
 @Component
 public class AdminNotificationWebSocketHandler extends TextWebSocketHandler {
 

@@ -11,21 +11,21 @@
       >
         <strong>{{ eventText(event.eventType) }}</strong>
         <p class="timeline-operator">{{ event.operatorName || event.operatorType }}</p>
-        <p v-if="event.content" class="timeline-content">{{ event.content }}</p>
+        <p v-if="event.content" class="timeline-content">{{ eventContent(event) }}</p>
         <div v-if="event.attachments?.length" class="timeline-attachments">
           <template v-for="attachment in event.attachments" :key="attachment.fileAssetId">
             <a
-              v-if="attachment.attachmentType !== 'AUDIO'"
+              v-if="attachment.attachmentType !== 'AUDIO' && attachmentMedia.get(attachment.downloadUrl)?.url"
               class="timeline-image"
-              :href="attachment.downloadUrl"
+              :href="attachmentMedia.get(attachment.downloadUrl)?.url"
               target="_blank"
               rel="noreferrer"
             >
-              <img :src="attachment.downloadUrl" :alt="attachment.originalFilename" />
+              <img :src="attachmentMedia.get(attachment.downloadUrl)?.url" :alt="attachment.originalFilename" />
             </a>
-            <div v-else class="timeline-audio">
+            <div v-else-if="attachment.attachmentType === 'AUDIO'" class="timeline-audio">
               <div class="timeline-audio__player">
-                <audio :src="attachment.downloadUrl" controls preload="metadata" />
+                <audio v-if="attachmentMedia.get(attachment.downloadUrl)?.url" :src="attachmentMedia.get(attachment.downloadUrl)?.url" controls preload="metadata" />
                 <span>{{ attachment.durationSeconds || 1 }}″</span>
               </div>
               <p v-if="attachment.voiceTranscript?.text" class="timeline-transcript">
@@ -44,6 +44,7 @@
                 {{ transcriptActionText(attachment.voiceTranscript?.status) }}
               </el-button>
             </div>
+            <span v-if="attachmentMedia.get(attachment.downloadUrl)?.failed">附件暂不可用</span>
           </template>
         </div>
       </el-timeline-item>
@@ -53,9 +54,10 @@
 </template>
 
 <script setup>
+import { useAttachmentMedia } from '@/utils/attachmentMedia'
 import { ref } from 'vue'
 import { ElMessage } from 'element-plus'
-import { eventText, formatDate } from '../composables/useWorkOrders'
+import { eventContent, eventText, formatDate } from '../composables/useWorkOrders'
 import { transcribeWorkOrderAttachment } from '@/modules/pharmacist/api/workorders'
 
 const props = defineProps({
@@ -65,6 +67,8 @@ const props = defineProps({
 })
 const emit = defineEmits(['refresh'])
 const transcribingId = ref(null)
+
+const attachmentMedia = useAttachmentMedia(() => props.events.flatMap(event => event.attachments || []))
 
 function eventColor(eventType) {
   const map = {

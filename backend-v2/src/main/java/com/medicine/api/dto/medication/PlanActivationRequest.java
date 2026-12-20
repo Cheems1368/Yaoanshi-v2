@@ -4,6 +4,24 @@ import java.util.List;
 import java.util.Map;
 
 public class PlanActivationRequest {
+    private List<DosageConfirmation> dosageConfirmations;
+    private Long expectedActivePlanId;
+
+    public record DosageConfirmation(Long planItemId, Long sourceSelfReportedMedicationId,
+                                     String originalDosage, String targetDosage) {}
+
+    public PlanActivationRequest() {}
+
+    public PlanActivationRequest(List<DosageConfirmation> dosageConfirmations, Long expectedActivePlanId) {
+        this.dosageConfirmations = dosageConfirmations;
+        this.expectedActivePlanId = expectedActivePlanId;
+    }
+
+    public List<DosageConfirmation> getDosageConfirmations() { return dosageConfirmations; }
+    public void setDosageConfirmations(List<DosageConfirmation> value) { dosageConfirmations = value; }
+    public Long getExpectedActivePlanId() { return expectedActivePlanId; }
+    public void setExpectedActivePlanId(Long value) { expectedActivePlanId = value; }
+
     private List<String> acknowledgedRiskKeys;
     private Map<Long, String> firstExecutionAtByItemId;
     private String conflictReason;

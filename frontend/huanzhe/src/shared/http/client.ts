@@ -1,5 +1,6 @@
 import axios, { type AxiosInstance, type AxiosRequestConfig } from 'axios'
 import { patientSession } from '@/app/session'
+import { nativePatientAdapter, usesNativePatientSession } from '@/utils/patientNative'
 
 export interface ApiResponse<T = unknown> {
   code: number
@@ -11,18 +12,37 @@ type AccountBoundRequestConfig = AxiosRequestConfig & {
   _retry?: boolean
   _accountSubject?: string | null
   _sessionGeneration?: number
+  authGeneration?: number
+  careGeneration?: number
+}
+
+function requestConfig(config?: AxiosRequestConfig): AccountBoundRequestConfig {
+  return {
+    ...config,
+    authGeneration: patientSession.getSessionGeneration(),
+    careGeneration: patientSession.getCareGeneration()
+  }
+}
+
+function assertCurrent(config?: AccountBoundRequestConfig) {
+  if (config?.authGeneration !== undefined && config.authGeneration !== patientSession.getSessionGeneration()) throw new Error('AUTHENTICATED_ACCOUNT_CHANGED')
+  if (config?.careGeneration !== undefined && (config.careGeneration !== patientSession.getCareGeneration()
+        && !String(config.url).startsWith('/app-api/auth/session/'))) {
+    throw new Error('账号或照护关系已变化，请重试')
+  }
 }
 
 class HttpService {
   private readonly instance: AxiosInstance
-  private refreshPromise: Promise<string | null> | null = null
   private refreshUnavailable = false
   private loginInProgress = false
+  private refreshRequest: { generation: number; result: Promise<string | null> } | null = null
 
   constructor() {
     const apiBaseUrl = typeof __API_BASE_URL__ === 'string' ? __API_BASE_URL__ : 'http://localhost:8080'
 
     this.instance = axios.create({
+      ...(usesNativePatientSession() ? { adapter: nativePatientAdapter } : {}),
       baseURL: import.meta.env.DEV ? '' : apiBaseUrl,
       timeout: 10000,
       withCredentials: true,
@@ -35,6 +55,7 @@ class HttpService {
       const accountBoundConfig = config as typeof config & AccountBoundRequestConfig
       const bindAccountSubject = accountBoundConfig._accountSubject === undefined
       const requestGeneration = patientSession.getSessionGeneration()
+      assertCurrent(config)
       const requestUrl = String(config.url ?? '')
       let token = patientSession.getAccessToken()
       config.headers = config.headers ?? {}
@@ -52,6 +73,7 @@ class HttpService {
         accountBoundConfig._sessionGeneration = patientSession.getSessionGeneration()
       }
 
+      assertCurrent(config)
       if (token) {
         config.headers.Authorization = `Bearer ${token}`
       }
@@ -61,21 +83,36 @@ class HttpService {
 
     this.instance.interceptors.response.use(
       (async (response: any) => {
-        const payload = response.data
-        if (payload.code === 200 || payload.code === 0) {
+        assertCurrent(response.config)
+        if (response.data instanceof Blob && !response.data.type.includes('json')) return response.data
+        const payload = response.data instanceof Blob
+          ? await response.data.text().then((value: string) => JSON.parse(value)).catch(() => null)
+          : response.data
+        assertCurrent(response.config)
+        if (payload?.code === 200 || payload?.code === 0) {
           return payload
         }
-        if (payload.code === 401) {
+        if (payload?.code === 409 && payload.msg === 'DDI_CONFIRMATION_REQUIRED') {
+          return Promise.reject(Object.assign(new Error(payload.msg), { confirmation: payload.data }))
+        }
+        if (payload?.code === 401) {
           return this.retryWithRefresh(response.config, payload.msg || 'Login expired')
         }
-        return Promise.reject(new Error(payload.msg || 'Request failed'))
+        if (payload?.msg === 'PATIENT_ACCESS_REVOKED') window.dispatchEvent(new Event('care-access-revoked'))
+        return Promise.reject(new Error(payload?.msg || 'Request failed'))
       }) as any,
       async (error) => {
+        assertCurrent(error.config)
+        const data = error.response?.data instanceof Blob
+          ? await error.response.data.text().then((value: string) => JSON.parse(value)).catch(() => null)
+          : error.response?.data
+        assertCurrent(error.config)
+        if (data?.msg === 'PATIENT_ACCESS_REVOKED') window.dispatchEvent(new Event('care-access-revoked'))
         if (error.response?.status === 401) {
           return this.retryWithRefresh(error.config, 'Login expired')
         }
         if (error.response?.status === 403) {
-          return Promise.reject(new Error('No permission'))
+          return Promise.reject(new Error(data?.msg || 'No permission'))
         }
         if (error.response?.status === 404) {
           return Promise.reject(new Error('Resource not found'))
@@ -83,8 +120,7 @@ class HttpService {
         if (error.response?.status >= 500) {
           return Promise.reject(new Error('Server error'))
         }
-        if (error.response?.data) {
-          const data = error.response.data
+        if (data) {
           const businessError = new Error(data.msg || data.message || 'Request failed') as any
           businessError.code = data.code
           return Promise.reject(businessError)
@@ -114,7 +150,7 @@ class HttpService {
     this.loginInProgress = true
     patientSession.advanceSessionGeneration()
     try {
-      await this.refreshPromise
+      await this.refreshRequest?.result
       const response = await this.post<T>('/app-api/auth/session/login', payload)
       patientSession.setAccessToken(response.data.accessToken)
       return response
@@ -135,6 +171,12 @@ class HttpService {
     }
     if (await this.refreshAccessToken()) return true
     return this.refreshUnavailable ? patientSession.restoreOfflineContext() : false
+  }
+
+  async renewSession() {
+    const token = await this.refreshAccessToken()
+    if (!token) throw new Error('会话已过期，请重新登录')
+    return token
   }
 
   private shouldSkipRefresh(requestUrl: string) {
@@ -182,6 +224,7 @@ class HttpService {
       return Promise.reject(new Error('AUTHENTICATED_ACCOUNT_CHANGED'))
     }
 
+    assertCurrent(config)
     config._retry = true
     config.headers = {
       ...(config.headers ?? {}),
@@ -193,17 +236,18 @@ class HttpService {
 
   private async refreshAccessToken(): Promise<string | null> {
     if (this.loginInProgress) return null
-    if (!this.refreshPromise) {
+    const generation = patientSession.getSessionGeneration()
+    if (this.refreshRequest?.generation !== generation) {
       this.refreshUnavailable = false
-      const refreshGeneration = patientSession.getSessionGeneration()
       const baseURL = this.instance.defaults.baseURL ?? ''
-      this.refreshPromise = axios
+      const result: Promise<string | null> = axios
         .post<ApiResponse<{ accessToken: string; expiresIn: number; refreshExpiresIn: number; deviceId: string }>>(
           `${baseURL}/app-api/auth/session/refresh`,
           {},
           {
             timeout: 10000,
             withCredentials: true,
+            ...(usesNativePatientSession() ? { adapter: nativePatientAdapter } : {}),
             headers: {
               'Content-Type': 'application/json',
               'tenant-id': '1',
@@ -212,7 +256,7 @@ class HttpService {
           }
         )
         .then(async (response) => {
-          if (patientSession.getSessionGeneration() !== refreshGeneration) return null
+          if (patientSession.getSessionGeneration() !== generation) return null
           const payload = response.data
           if (payload.code !== 200 && payload.code !== 0) {
             if (payload.code === 40004) {
@@ -227,7 +271,7 @@ class HttpService {
           return payload.data.accessToken
         })
         .catch(async (error) => {
-          if (patientSession.getSessionGeneration() !== refreshGeneration) return null
+          if (patientSession.getSessionGeneration() !== generation) return null
           if (error?.response?.status !== 401 && error?.response?.data?.code !== 40004) {
             this.refreshUnavailable = true
             return null
@@ -236,11 +280,12 @@ class HttpService {
           return null
         })
         .finally(() => {
-          this.refreshPromise = null
+          if (this.refreshRequest?.result === result) this.refreshRequest = null
         })
+      this.refreshRequest = { generation, result }
     }
 
-    return this.refreshPromise
+    return this.refreshRequest.result
   }
 
   private async expireSession() {
@@ -261,26 +306,34 @@ class HttpService {
   }
 
   get<T = unknown>(url: string, params?: Record<string, unknown>, config?: AxiosRequestConfig) {
-    return this.instance.get<never, ApiResponse<T>>(url, { params, ...config })
+    return this.instance.get<never, ApiResponse<T>>(url, requestConfig({ params, ...config }))
   }
 
   post<T = unknown>(url: string, data?: unknown, config?: AxiosRequestConfig) {
-    return this.instance.post<never, ApiResponse<T>>(url, data, config)
+    return this.instance.post<never, ApiResponse<T>>(url, data, requestConfig(config))
   }
 
   put<T = unknown>(url: string, data?: unknown, config?: AxiosRequestConfig) {
-    return this.instance.put<never, ApiResponse<T>>(url, data, config)
+    return this.instance.put<never, ApiResponse<T>>(url, data, requestConfig(config))
   }
 
   delete<T = unknown>(url: string, config?: AxiosRequestConfig) {
-    return this.instance.delete<never, ApiResponse<T>>(url, config)
+    return this.instance.delete<never, ApiResponse<T>>(url, requestConfig(config))
+  }
+
+  download(url: string, signal: AbortSignal) {
+    return this.instance.get<never, Blob>(url, requestConfig({
+      ...(usesNativePatientSession() ? {} : { adapter: 'fetch', fetchOptions: { redirect: 'error', cache: 'no-store' } }),
+      responseType: 'blob',
+      signal
+    }))
   }
 
   upload<T = unknown>(url: string, file: File, onProgress?: (progress: number) => void) {
     const formData = new FormData()
     formData.append('file', file)
 
-    return this.instance.post<never, ApiResponse<T>>(url, formData, {
+    return this.instance.post<never, ApiResponse<T>>(url, formData, requestConfig({
       headers: {
         'Content-Type': 'multipart/form-data'
       },
@@ -289,7 +342,7 @@ class HttpService {
           onProgress(Math.round((progressEvent.loaded * 100) / progressEvent.total))
         }
       }
-    })
+    }))
   }
 }
 

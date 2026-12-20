@@ -2,6 +2,7 @@ package com.medicine.api.controller;
 
 import com.medicine.api.dto.notification.AdminNotificationSocketTicketResponse;
 import com.medicine.api.dto.notification.NotificationLogDTO;
+import com.medicine.api.dto.notification.NotificationInboxDTO;
 import com.medicine.common.exception.BusinessException;
 import com.medicine.common.model.CommonResult;
 import com.medicine.common.model.PageResult;
@@ -55,6 +56,12 @@ public class AdminNotificationController {
             @RequestParam(value = "limit", defaultValue = "50") int limit,
             Authentication authentication) {
         return CommonResult.ok(adminNotificationService.personalLogs((JwtClaims) authentication.getDetails(), afterId, limit));
+    }
+
+    @GetMapping("/inbox")
+    public CommonResult<NotificationInboxDTO> inbox(
+            @RequestParam(value = "afterId", required = false) Long afterId, Authentication authentication) {
+        return CommonResult.ok(adminNotificationService.inbox((JwtClaims) authentication.getDetails(), afterId));
     }
 
     @PostMapping("/socket-ticket")

@@ -127,7 +127,7 @@ public class AppAssessmentService {
         SatisfactionSurvey survey = satisfactionSurveyMapper.selectByHelpOrderId(DEFAULT_TENANT_ID, order.getId());
         SatisfactionStatusDTO status = new SatisfactionStatusDTO();
         status.setHelpOrderId(order.getId());
-        status.setEligible("CLOSED".equals(order.getStatus()) && survey == null);
+        status.setEligible("CLOSED".equals(order.getStatus()) && !order.isOfflineEmergency() && survey == null);
         status.setSubmitted(survey != null);
         status.setSurvey(toSatisfactionDto(survey));
         return status;
@@ -138,7 +138,7 @@ public class AppAssessmentService {
         if (request == null || request.getHelpOrderId() == null) throw new BusinessException(400, "BAD_REQUEST");
         AppPatientService.AccessContext context = appPatientService.requireAccessContext(subject);
         HelpOrder order = requireOwnedHelpOrder(context, request.getHelpOrderId());
-        if (!"CLOSED".equals(order.getStatus()) || satisfactionSurveyMapper.selectByHelpOrderId(DEFAULT_TENANT_ID, order.getId()) != null) {
+        if (order.isOfflineEmergency() || !"CLOSED".equals(order.getStatus()) || satisfactionSurveyMapper.selectByHelpOrderId(DEFAULT_TENANT_ID, order.getId()) != null) {
             throw new BusinessException(ErrorCode.HELP_ORDER_SURVEY_CONFLICT.getCode(), ErrorCode.HELP_ORDER_SURVEY_CONFLICT.getMessage());
         }
         if (request.getRating() == null || request.getRating() < 1 || request.getRating() > 5) throw new BusinessException(400, "BAD_REQUEST");

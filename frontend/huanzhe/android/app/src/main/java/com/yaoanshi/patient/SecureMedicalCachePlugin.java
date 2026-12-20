@@ -36,7 +36,7 @@ public class SecureMedicalCachePlugin extends Plugin {
             JSObject result = new JSObject();
             byte[] stored;
             try {
-                stored = readAll(new AtomicFile(cacheFile()));
+                stored = readAll(new AtomicFile(cacheFile(call)));
             } catch (FileNotFoundException missing) {
                 result.put("value", "");
                 call.resolve(result);
@@ -50,7 +50,7 @@ public class SecureMedicalCachePlugin extends Plugin {
             byte[] iv = Base64.decode(parts[0], Base64.NO_WRAP);
             byte[] encrypted = Base64.decode(parts[1], Base64.NO_WRAP);
             Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
-            cipher.init(Cipher.DECRYPT_MODE, getOrCreateKey(), new GCMParameterSpec(128, iv));
+            cipher.init(Cipher.DECRYPT_MODE, getOrCreateKey(call), new GCMParameterSpec(128, iv));
             result.put("value", new String(cipher.doFinal(encrypted), StandardCharsets.UTF_8));
             call.resolve(result);
         } catch (Exception error) {
@@ -67,11 +67,11 @@ public class SecureMedicalCachePlugin extends Plugin {
         }
         try {
             Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
-            cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey());
+            cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey(call));
             byte[] encrypted = cipher.doFinal(value.getBytes(StandardCharsets.UTF_8));
             String encoded = Base64.encodeToString(cipher.getIV(), Base64.NO_WRAP)
                     + "." + Base64.encodeToString(encrypted, Base64.NO_WRAP);
-            AtomicFile atomicFile = new AtomicFile(cacheFile());
+            AtomicFile atomicFile = new AtomicFile(cacheFile(call));
             FileOutputStream output = null;
             try {
                 output = atomicFile.startWrite();
@@ -91,11 +91,11 @@ public class SecureMedicalCachePlugin extends Plugin {
     @PluginMethod
     public void clear(PluginCall call) {
         try {
-            new AtomicFile(cacheFile()).delete();
+            new AtomicFile(cacheFile(call)).delete();
             KeyStore keyStore = KeyStore.getInstance(KEYSTORE);
             keyStore.load(null);
-            if (keyStore.containsAlias(KEY_ALIAS)) {
-                keyStore.deleteEntry(KEY_ALIAS);
+            if (keyStore.containsAlias(KEY_ALIAS + suffix(call))) {
+                keyStore.deleteEntry(KEY_ALIAS + suffix(call));
             }
             call.resolve();
         } catch (Exception error) {
@@ -103,8 +103,17 @@ public class SecureMedicalCachePlugin extends Plugin {
         }
     }
 
-    private File cacheFile() {
-        return new File(getContext().getNoBackupFilesDir(), FILE_NAME);
+    private String suffix(PluginCall call) {
+        String key = call.getString("reminderKey");
+        if (key == null) return "";
+        if (!key.matches("medication-reminders(-owner|:[0-9]+:[0-9]+(:family:[0-9]+)?)")) {
+            throw new IllegalArgumentException("Invalid reminder key");
+        }
+        return "." + key.replace(':', '_');
+    }
+
+    private File cacheFile(PluginCall call) {
+        return new File(getContext().getNoBackupFilesDir(), FILE_NAME + suffix(call));
     }
 
     private byte[] readAll(AtomicFile file) throws Exception {
@@ -118,17 +127,17 @@ public class SecureMedicalCachePlugin extends Plugin {
         }
     }
 
-    private SecretKey getOrCreateKey() throws Exception {
+    private SecretKey getOrCreateKey(PluginCall call) throws Exception {
         KeyStore keyStore = KeyStore.getInstance(KEYSTORE);
         keyStore.load(null);
-        KeyStore.Entry existing = keyStore.getEntry(KEY_ALIAS, null);
+        KeyStore.Entry existing = keyStore.getEntry(KEY_ALIAS + suffix(call), null);
         if (existing instanceof KeyStore.SecretKeyEntry) {
             return ((KeyStore.SecretKeyEntry) existing).getSecretKey();
         }
 
         KeyGenerator generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE);
         generator.init(new KeyGenParameterSpec.Builder(
-                KEY_ALIAS,
+                KEY_ALIAS + suffix(call),
                 KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
                 .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
                 .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)

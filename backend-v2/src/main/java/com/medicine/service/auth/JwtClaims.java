@@ -8,6 +8,7 @@ public class JwtClaims {
     private String subject;
     private String issuer;
     private String domain;
+    private String purpose;
     private String accountType;
     private String deviceId;
     private String jti;
@@ -41,6 +42,14 @@ public class JwtClaims {
 
     public void setDomain(String domain) {
         this.domain = domain;
+    }
+
+    public String getPurpose() {
+        return purpose;
+    }
+
+    public void setPurpose(String purpose) {
+        this.purpose = purpose;
     }
 
     public String getAccountType() {
@@ -125,5 +134,9 @@ public class JwtClaims {
 
     public boolean isProfessional() {
         return "PROFESSIONAL".equalsIgnoreCase(accountType);
+    }
+
+    public boolean isApp() {
+        return "APP".equalsIgnoreCase(accountType) && "APP".equalsIgnoreCase(domain);
     }
 }
